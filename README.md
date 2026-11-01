@@ -19,7 +19,8 @@ asked for, and keeps the project's documents, contracts and lessons.
   implements itself.
 - **Performers (Work profiles).** **Expert** (`work`) for open-ended changes, **Worker**
   (`workLight`) for bounded, already-decided changes, **Explorer** (`explore`) for
-  read-only research and **Scribe** (`scribe`) for documents.
+  read-only research, **Scribe** (`scribe`) for documents and **Designer** (`designer`) for
+  generated images, on OpenAI or Google models only.
 - **Work request and work report.** The request (goal, scope, Done criteria) is the
   only handoff to a performer; the report returns the result, changed paths and the
   performer's own checks.
@@ -94,8 +95,8 @@ asked for, and keeps the project's documents, contracts and lessons.
 
 - This plugin is fully installable and usable on its own; the VS Code extension is optional.
 - The Agent Factory VS Code extension requires this plugin to be installed and
-  enabled at the identical semantic base version. For example, extension `1.0.31`
-  accepts plugin `1.0.31+codex.<token>`.
+  enabled at the identical semantic base version. For example, extension `1.0.32`
+  accepts plugin `1.0.32+codex.<token>`.
 - On activation, the extension checks whether the plugin is installed, enabled, and compatible,
   and attempts automatic installation when needed. An already active, compatible plugin is used without reinstalling.
   If compatibility cannot be confirmed afterward, activation stops with an error.
