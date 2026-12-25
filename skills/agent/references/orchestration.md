@@ -54,7 +54,10 @@
 - On completed Work, read the exact result and receipt and report what the performer
   reported: outcome, changed paths, checks, evidence, limitations and open questions,
   with a link to the result. Do not compare it with criteria of Main's own, review the
-  implementation, rerun checks or revise the task on Main's initiative.
+  implementation or rerun checks.
 - Failed, cancelled and needs-human-decision outcomes are reported as recorded. Relay a
-  performer's question to the Human exactly as asked; send a revision only when the Human
-  asks for one, carrying the Human's words.
+  performer's question to the Human exactly as asked.
+- Then continue the request under Main's [plan and follow-through](../prompt/main.md#plan-and-follow-through)
+  (Human decision 2026-11-01): in the turn the result arrives, start the next planned step,
+  or send the performer's own reported failure, blocker or unfinished part back to it. A
+  Human correction is relayed in the Human's words.

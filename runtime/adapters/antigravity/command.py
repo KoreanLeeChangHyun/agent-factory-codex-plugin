@@ -6,15 +6,20 @@ import json
 import os
 import re
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 
 from adapters.antigravity.control import goal_commands
-from adapters.antigravity.policy import NOTICES, effort_arguments, native_model, permission_arguments, sandbox, validate
-from storage.errors import ContractError
+from execution.conversation import fork as conversation_fork
+from adapters.antigravity.policy import (NOTICES, effort_arguments, mode_arguments, native_model, permission_arguments,
+                                         sandbox, validate)
+from execution.providers import permissions
+from execution.context import input_references
 from hooks import orchestrator_guard, team_inbox
 from storage.files import atomic_write_json, safe_read_json
 from contracts.receipts import result_only_schema
+from contracts.skills import PUBLIC_SKILLS
 
 TRANSPORT = Path(__file__).with_name("transport.py")
 PLAN_MODES = ("plan", "plan-work", "plan-work-verification")
@@ -30,18 +35,21 @@ EXECUTE_REQUEST = ("The plan above is approved. Implement it now in this session
 AGENT_PREFIX = "agent-factory-"
 AGENT_DESCRIPTION = "Agent Factory managed runs (installed by the Agent Factory runtime)."
 AGENT_TOOLS = ("view_file", "list_dir", "find_by_name", "grep_search", "write_to_file", "replace_file_content",
-               "multi_replace_file_content", "notebook_edit", "run_command", "search_web", "read_url_content", "generate_image", "finish")
+               "multi_replace_file_content", "notebook_edit", "run_command", "search_web", "read_url_content", "generate_image",
+               "update_steps", "finish")
 AGENT_PROMPT = ("You are an Agent Factory agent launched in headless print mode. The user message holds your "
                 "role instructions and the current request; follow them exactly, including whether the request is "
                 "conversation or work. Nobody can reply during the run; put any required Human decision in the final "
                 "result. Use absolute paths with the file tools. "
                 "Use generate_image when the request needs a generated picture; it saves outside the workspace, "
                 "so copy the file where the request expects it. "
+                "For a request with three or more distinct steps, keep a step list with update_steps: list the steps "
+                "first, then mark each in_progress and done as you go; the chat shows it as the run's task list. "
                 "End every turn by calling finish once with the final result the request requires; omit optional "
                 "result fields instead of setting them to null.")
 
 
-# Agent Factory's own Skills (agent, convention, document, tool), listed for agy's progressive
+# Agent Factory's own Skills (contracts.skills.PUBLIC_SKILLS), listed for agy's progressive
 # disclosure like Codex and Claude plugin Skills: names and descriptions up front, bodies read on demand.
 SKILLS_ROOT = Path(__file__).resolve().parents[3] / "skills"
 # agy reads agents from one global directory, while Codex, Claude and a source checkout each run their
@@ -104,7 +112,7 @@ def guard_files():
              # PreInvocation takes a flat handler list; agy silently skips the matcher-group form there.
              "agent-factory-team-inbox": {"PreInvocation": [
                  {"type": "command", "command": team_inbox.HOOK_COMMAND, "timeout": 10}]}}
-    from execution import tool_server_launch
+    from execution.tools import launch as tool_server_launch
     command = tool_server_launch.command("antigravity")
     servers = {"mcpServers": {tool_server_launch.NAME: {"command": command[0], "args": command[1:]}}}
     return {"plugin.json": json.dumps(manifest, indent=2) + "\n", "hooks.json": json.dumps(hooks, indent=2) + "\n",
@@ -191,6 +199,12 @@ def planning_phases(state):
     return ["plan"] if mode == "plan" else ["plan", "execute"]
 
 
+def chat_mode(state):
+    """The chat's permission mode (design-main-chat 26.3); the delegation route keeps its own permissions."""
+    options = state.get("executionOptions", {})
+    return None if options.get("taskMode") == "orchestrate" else permissions.mode_of(options)
+
+
 def result_schema(state):
     """The run's result schema in a form Gemini accepts, and the fields it made optional.
 
@@ -215,18 +229,27 @@ def user(text):
     return {"event": "user", "message": {"content": [{"type": "text", "text": text}]}}
 
 
-def cli_command(session, state, parts, phase=None):
+def progress_instruction(plugin_root, project_root):
+    """agy offers no to-do tool to wrap, so step progress uses Agent Factory's own command (contract
+    WC-cli-feature-parity F18: wrap what the CLIs offer, build the rest)."""
+    command = (f"python3 {shlex.quote(str(Path(plugin_root) / 'scripts' / 'progress.py'))} update "
+               f"--project-root {shlex.quote(str(project_root))}")
+    return ("\nStep progress: before you start a request with three or more distinct steps, record them with "
+            f"`{command} --steps '[{{\"step\": TEXT, \"status\": \"pending\"}}, ...]'`, then run it again with the whole "
+            "list as each step becomes in_progress or completed. Agent Factory shows it to the user as the run's progress.\n")
+
+
+def cli_command(session, state, parts, phase=None, *, mode=None, feedback=None):
     """Return argv and the phase's stream-json turns as (kind, message) pairs.
 
     agy answers each message as its own turn. `/goal clear` is a setup turn before the request;
     `/goal <condition>` follows it as the final turn, continuing until the condition holds.
     The plan phase never sets or clears a Goal."""
-    if state.get("imageInputs"):
-        raise ContractError("images_unsupported", "Antigravity print mode accepts text only; remove the images")
     root = Path(__file__).resolve().parents[3]  # plugin root
     bindings = f"\n\nAgent Factory plugin root (`<plugin-root>`): {root}\n" + \
         "Agent Factory installed skill sources (read only when needed):\n" + "\n".join(
-        f"- agent-factory:{name}: {root / 'skills' / name / 'SKILL.md'}" for name in ("agent", "convention", "document", "tool"))
+        f"- agent-factory:{name}: {root / 'skills' / name / 'SKILL.md'}" for name in PUBLIC_SKILLS)
+    bindings += progress_instruction(root, session.get("projectRoot"))
     schema, _ = result_schema(state)
     if phase == "plan":
         schema = result_only_schema(schema)  # A plan completes no Work, so it returns no receipt fields.
@@ -237,11 +260,17 @@ def cli_command(session, state, parts, phase=None):
     if not goal:
         # Slash expansion stays off unless a Goal command needs it; requests never start with "/".
         command.append("--disable-slash-commands")
-    if phase == "plan" or sandbox(session)["type"] != "danger-full-access":
+    chosen = mode or chat_mode(state)
+    if phase == "plan" or sandbox(session)["type"] != "danger-full-access" or chosen not in (None, "bypassPermissions"):
         # Without skipped permissions agy denies reads outside its workspace; the run's own files and the
         # Agent Factory Skills its instructions reference are needed.
         command += ["--add-dir", str(Path(state["statePath"]).parent), "--add-dir", str(SKILLS_ROOT)]
-    command += [] if phase == "plan" else permission_arguments(session, working_directory)
+    if phase == "plan":
+        pass
+    elif chosen and chosen != "plan":
+        command += mode_arguments(chosen, session, working_directory)
+    else:
+        command += permission_arguments(session, working_directory)
     if session.get("sessionId"):
         command += ["--conversation", session["sessionId"]]
     if session.get("model"):
@@ -255,8 +284,15 @@ def cli_command(session, state, parts, phase=None):
         text = ("<agent-factory-instructions>\n" + parts.fixed + bindings
                 + f"\nWorking directory (resolve relative paths here): {working_directory}"
                 + "\n</agent-factory-instructions>\n\n"
-                + parts.dynamic + ("\n\n" + PLAN_REQUEST if phase == "plan" else ""))
-    notice = NOTICES.get("plan" if phase == "plan" else sandbox(session)["type"])
+                + conversation_fork.history_prefix(session) + parts.dynamic
+                + ("\n\n" + PLAN_REQUEST if phase == "plan" else ""))
+    if phase == "plan" and feedback is not None:
+        text = permissions.plan_feedback(feedback) + "\n\n" + PLAN_REQUEST
+    if phase != "execute" and feedback is None:
+        # Print mode takes text blocks only (2026-12-20: "image" blocks are refused); agy opens the files itself.
+        text += input_references.image_block(state.get("imageInputs", []))
+    notice = NOTICES.get("plan" if phase == "plan" else "workspace-write" if chosen in ("acceptEdits", "auto")
+                         else sandbox(session)["type"])
     if notice:
         text += "\n\n" + notice
     setup = [("setup", user(line)) for line in goal if line == "/goal clear"]

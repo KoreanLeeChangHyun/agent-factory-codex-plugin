@@ -7,7 +7,7 @@ Every subcommand with options also accepts: `--project-root PROJECT_ROOT`, `--ru
 
 ## `query`: Structural lookup by task, session, loop, state and update time
 - `--task-id TASK_ID`
-- `--session-id SESSION_ID`: Agent ID of a conductor, Work or Verification session
+- `--session-id SESSION_ID`: Agent ID of an owner (Main), Work or Verification session
 - `--state {assigned,running,waiting-external,waiting-decision,blocked,execution-ended,work-completed,check-passed,unknown}`
 - `--updated-since UPDATED_SINCE`: ISO-8601 UTC lower bound for a task's latest recorded update
 - `--detail`: Return the full records instead of the summary
@@ -17,9 +17,9 @@ Every subcommand with options also accepts: `--project-root PROJECT_ROOT`, `--ru
 - `--match {all,any}`: Require all words (default) or any word
 - `--kind {task,session,decision,observation,lesson}`: Record kind to search; repeat to combine (default: all kinds)
 - `--task-id TASK_ID`
-- `--session-id SESSION_ID`: Agent ID of a conductor, Work or Verification session
+- `--session-id SESSION_ID`: Agent ID of an owner (Main), Work or Verification session
 - `--state {assigned,running,waiting-external,waiting-decision,blocked,execution-ended,work-completed,check-passed,unknown}`
-- `--role ROLE`: Session role (conductor, work, verification) or Work profile
+- `--role ROLE`: Session role (owner, work, verification) or Work profile
 - `--model MODEL`: Exact model ID recorded on the run
 - `--since SINCE`: ISO-8601 date or time lower bound (UTC when no zone)
 - `--until UNTIL`: ISO-8601 date or time upper bound (UTC when no zone)

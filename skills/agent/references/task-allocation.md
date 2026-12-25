@@ -12,8 +12,9 @@
   scribe researches, checks sources, writes, integrates and shortens authorized Documents;
   designer creates or edits raster images with an image-generation tool, on OpenAI or Google models only.
   Independent Verification requires explicit Human request. Only Main dispatches.
-  Prefer existing sessions for same-task corrections; explain
-  new/reuse choice from continuity, purpose and boundaries, not elapsed time.
+  Prefer existing sessions for same-task corrections whose work fits the session's profile; a
+  correction needing another profile starts a new loop ([re-run or new](execution-modes.md#rerun-or-new)).
+  Explain new/reuse choice from continuity, purpose and boundaries, not elapsed time.
 - Keep prerequisites, read/write scope, shared ownership and unit/profile/model/session
   reasons in the allocation evidence or Main's run records, not the brief, which follows
   [relay](../prompt/main.md#relay). Never claim unconfirmed results or ownership ready.
@@ -24,8 +25,9 @@
   <run>/allocation.json` for a brief, or `tasks[].allocation` in the existing task list, never both.
   Older runtimes receive prose only; source support does not prove installed capability.
 - All fields are required when allocation is present; empty arrays explicitly mean none.
-  The only optional fields are `domain`, accepted when installed `submit.taskDomain: true`, and
-  `taskType`, accepted when installed `submit.modelRecommendation: true` ([model recommendation](#model-recommendation)).
+  The only optional field is `taskType`, accepted when installed `submit.modelRecommendation: true`
+  ([model recommendation](#model-recommendation)). Work-area domains were removed (Human decision 2026-11-05):
+  do not set `domain`; allocations accepted earlier may still carry it, and nothing uses it.
 - Preserve Human-specified model, effort, Fast and permissions independently of the
   profile. A supplied model catalog is selection evidence, not authority or a ranking.
   Compare task suitability and important constraints only within the allowed selection
@@ -76,58 +78,12 @@
 | readScope | Nonempty path/source strings; descriptive, grants no permission. |
 | writeScopeReason | Nonempty explanation of the existing brief Scope or requiredFileOperations/documentPaths/workspace. No second write list. |
 | sharedResources | Entries: nonempty resource, evidence; boolean confirmed; ownerTaskId: self or an existing task ID. One resource has one owner. Unknown external ownership remains unresolved evidence. |
-| domain | Optional. Trimmed single-line work-area name (at most 80 characters) such as the product area the outcome belongs to, chosen by Main for this task. Not a profile, role or model. Omit it only when the performer already belongs to a domain; consumers never infer it from titles or history. |
 | taskType | Optional. research, small-change, design-diagnosis or documentation, classified by Main. The runtime then adds `modelRecommendation`; never submit that field. |
 | parallelCandidate | Boolean judgment. True requires confirmed inputs/dependencies/ownership and ownership of declared resources; overlapping existing declared writes fail. |
 
-<a id="project-domains"></a>
-
-## 2. Project domains
-
-- With installed `submit.projectDomains: true`, one editable project list of work-area domains and
-  performer memberships is shared by the Human (control center) and Main. Run `domains.py list` before
-  choosing an allocation `domain`; reuse an existing name (current or former) for the same work area
-  and create a new name only when none fits. Never invent a fixed taxonomy or infer from titles alone.
-- The list always has one `common: true` domain (default name `공통`) for work that genuinely spans
-  several areas. Use it only then, never as a fallback for work you have not classified. It cannot be
-  deleted or merged away (`domain_common_protected`) and only the Human renames it.
-- Each conductor (Main) session can carry one domain label, kept in the same list and shown and used
-  for routing in the chat. `domains.py conductors --agent <own agent ID>` lists the chat's Main
-  sessions with their labels; `domains.py label-conductor --actor ai --source <run> --agent <session>`
-  with `--name`, `--domain-id` or `--clear` sets one. Only sessions the runtime recorded can be labeled
-  (the chat opens new ones); a Human label fails with `domain_protected`.
-- With installed `submit.domainMembership: true`, every performer belongs to one real, named domain.
-  There is no unclassified state: `--placeholder`/`--unclassified` fail with `domain_membership_required`,
-  names meaning "no domain" (`미분류`, `unclassified`, …) fail with `domain_name_reserved`, and Main must
-  name the actual area, never a catch-all (`기타`, `기본`, `misc`, `general`, …). `loop.py start` refuses
-  a Work or Verification performer that has no domain unless the allocation names one Main may link;
-  a refused start registers nothing. `loop.py handoff` places the new session in the prior performer's domain.
-- `loop.py start` links the accepted allocation domain as Main's (`ai`) choice: a matching domain is
-  reused or created and the performers are placed in it, reported as `domainLink` (Work) and
-  `verificationDomainLink`. Without an allocation domain, place a new performer first with
-  `domains.py link --actor ai --source <run> --agent <id> --name <domain>`; `member` tells whether it belongs.
-- Human edits win. Main may not rename a domain the Human named or move a performer the Human placed;
-  such writes fail with `domain_protected` and a linked dispatch keeps going. Use `--expected-revision`
-  from the last read; `domain_conflict` means reload.
-- The list is display/organization data. It never rewrites accepted allocation, taskBinding, receipts
-  or run state; a renamed or merged domain keeps former names so recorded tasks stay linked. No write
-  may leave a performer without a domain.
-- A domain Main creates is `proposed` until the Human accepts, renames, merges or archives it; reuse an
-  existing listed domain before creating one. Only the Human merges, archives or deletes (empty only).
-  An `archived` domain keeps its performers but refuses new placements with `domain_archived`: choose
-  another listed domain.
-- `loop.py start` records the linked IDs as `domainLinks` on the loop; views follow that ID, and a merged
-  ID follows `mergedDomains` to the domain that holds it now. The allocation name stays as accepted.
-- `list` also returns `unresolved`: performers recorded before membership was required (`unassigned`,
-  a Human `legacy-unclassified` choice, an `unnamed-domain` provisional domain or a `missing-domain`),
-  removed performers included. `domains.py recover [--dry-run]` places only a performer with no entry whose
-  own runs and loops recorded exactly one allocation domain; the rest stay listed with `candidates`
-  for an explicit `assign`. Only the Human resolves a Human legacy choice; naming a provisional domain
-  (`rename`) resolves its performers. Nothing is hidden, deleted or guessed.
-
 <a id="model-recommendation"></a>
 
-## 3. Model recommendation and provider handoff
+## 2. Model recommendation and provider handoff
 
 - With installed `submit.modelRecommendation: true`, add the allocation `taskType` and pass
   the supplied modelCatalog as `loop.py start --model-catalog-file`. A Human-specified model always wins.
@@ -140,9 +96,11 @@
   kept (`human-specified`, flagged if undetected). Only a single-task loop applies the recommendation;
   task lists record `recommended`. An existing Work session limits candidates to its provider.
 - When a provider's usage limit runs out, every role moves to another provider without asking (Human
-  decision 2026-10-18, message 73404444): new work and the conductor's own turns use the same role's model on
+  decision 2026-10-18, message 73404444): new work and the owner's own turns use the same role's model on
   a provider with quota left, and a loop stopped with failureClass `quota` continues with
-  `loop.py handoff --actor main --trigger quota` to another provider. Each switch is told to the Human in one line.
+  `loop.py handoff --actor main --trigger quota` to another provider. A correction for a finished
+  session whose provider ran out starts a new brief on the switched model, its References naming the
+  earlier run, instead of asking (observed 2026-11-07). Each switch is told to the Human in one line.
 - With installed `submit.providerHandoff: true`, the Human may move a running or stopped loop's Work
   task; for any other reason Main performs this only after explicit Human approval:
   `loop.py handoff --work-agent <owner> --loop-id <id> --to-agent <new> --to-model <model>

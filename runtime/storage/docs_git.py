@@ -2,9 +2,10 @@
 
 Canonical Documents, Original source records and artifact deliverables are committed;
 local lesson records and per-run evidence bundles are not. Agent Factory edits only its
-own marked block in an ignore file and never creates a repository, commits or changes the
-index. Files already tracked that the block now ignores are reported for an explicitly
-authorized untrack.
+own marked block in an ignore file and never commits. It creates a repository (`init`) or
+removes files from the index (`untrack`) only on the user's explicit choice, which the
+extension asks for (unit P16, K27): files already tracked that the block now ignores are
+reported first and stay on disk.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import subprocess
 import tempfile
 
 from storage import artifacts, paths
+from storage.errors import ContractError
 
 MODES = ("project", "separate", "local")
 BEGIN = "# >>> agent-factory: managed block, edit outside it"
@@ -187,4 +189,49 @@ def apply(project_root: Path, runtime_root: Path, mode: str, atomic=write_text) 
     # Leaving local mode removes only Agent Factory's own root block.
     ensure_block(project_root / ".gitignore", ROOT_RULES if mode == "local" else None, atomic)
     paths.write(_settings(runtime_root), {"schemaVersion": 1, "mode": mode})
+    return status(project_root, runtime_root)
+
+
+def init(project_root: Path, runtime_root: Path | None) -> dict:
+    """Create the project's repository when the project is in none; otherwise change nothing."""
+    project_root = Path(project_root)
+    if not repository(project_root):
+        result = _git(project_root, "init", "-q")
+        if result.returncode != 0:
+            raise ValueError("git init failed: " + (result.stderr.strip() or str(result.returncode)))
+    return status(project_root, runtime_root)
+
+
+def untrack(project_root: Path, runtime_root: Path) -> dict:
+    """Remove the reported tracked-but-ignored docs files from the index; the files stay on disk."""
+    project_root = Path(project_root)
+    current = status(project_root, runtime_root)
+    if current["mode"] is None:
+        raise ValueError("Choose a docs mode first (docs-git apply)")
+    files = current["trackedIgnored"]
+    if files:
+        # Paths are relative to docs/. Git refuses --pathspec-from-file inside a subdirectory, so run from the top.
+        located = _git(project_root / "docs", "rev-parse", "--show-toplevel", "--show-prefix")
+        top, prefix = (located.stdout.split("\n") + ["", ""])[:2]
+        if located.returncode != 0 or not top:
+            raise ValueError("docs/ is not in a repository")
+        removed = subprocess.run(["git", "rm", "--cached", "-q", "--pathspec-from-file=-"], cwd=top, check=False,
+                                 input="".join(prefix + path + "\n" for path in files), capture_output=True, text=True)
+        if removed.returncode != 0:
+            raise ValueError("git rm --cached failed: " + (removed.stderr.strip() or str(removed.returncode)))
+    return {**status(project_root, runtime_root), "untracked": files}
+
+
+def act(action: str, project_root: Path, runtime_root: Path | None, mode: str | None = None) -> dict:
+    """The `exec.py docs-git` actions."""
+    if action == "apply":
+        if not mode:
+            raise ContractError("missing_mode", "docs-git apply needs --mode project|separate|local")
+        return apply(project_root, runtime_root, mode)
+    if action == "unignore":
+        return unignore(project_root, runtime_root)
+    if action == "init":
+        return init(project_root, runtime_root)
+    if action == "untrack":
+        return untrack(project_root, runtime_root)
     return status(project_root, runtime_root)

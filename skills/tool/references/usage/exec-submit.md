@@ -29,6 +29,8 @@ One of: `--request-file` | `--message` | `--input-file`
 - `--agent-permissions AGENT_PERMISSIONS`: Captured Human-selected role permission overrides as JSON
 - `--agent-models AGENT_MODELS`: Captured Human-selected role model settings as JSON; a role may list candidates for Main to choose from
 - `--work-isolation {on,off}`: Captured Human-selected Work isolation toggle; on requires AI-chosen task Work Units for delegated Work
+- `--permission-mode {default,acceptEdits,plan,auto,bypassPermissions}`: Captured Human-selected Claude Code permission mode of the chat; managed child runs inherit their parent's
+- `--output-style OUTPUT_STYLE`: The chat's Claude Code output style (default, Explanatory, a custom style); managed child runs inherit their parent's
 - `--fast | --no-fast`
 - `--goal-mode | --no-goal-mode`
 - `--goal-objective GOAL_OBJECTIVE`: Native persisted nonempty objective; omitted on send preserves the existing objective

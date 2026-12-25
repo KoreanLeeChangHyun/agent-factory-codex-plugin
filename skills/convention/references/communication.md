@@ -32,24 +32,26 @@
 ## 3. Role names
 
 - This section is the single definition of the Human-facing names for managed roles.
-  Provisional Human decision (2026-10-12, messages
-  `24f1bb5c-a1e3-4648-a136-ef6425413a74` and `60536373-90a0-4ed4-b05b-f7f8074179b8`).
+  Human decisions (2026-11-10, messages `117a5866-0c83-4524-b52b-895e9202304c`,
+  `eabc2758-77f9-40d9-8fb2-9f8b8ecca43b`, `3c46e0ec-9991-4e0b-81e9-1fd788c601fc` and
+  `f8809aaa-f5c5-4909-a6cf-334fc1eb0948`); every chat became an Owner (2026-12-20, messages `98f90619` and `1fbbb16b`).
 
-- Describe the managed structure as conductor–performer (지휘자–수행자).
-- In Human-facing text, use these names. Call any dispatched Agent Performer (수행자);
-  use Worker (작업자) only for `workLight`, never for Agents in general. Keep literal profile
-  identifiers such as `workLight` unchanged.
+- Describe every chat as owner–helper (담당자–보조자). An owner works itself, may run
+  helpers and talks to other owners directly.
+- In Human-facing text, use these names. Call any dispatched Agent Helper (보조자). Name
+  its kind only when it matters, as "Helper · kind" ("보조자 · kind"). Keep literal
+  profile identifiers such as `workLight` unchanged. Helper kinds are listed in working order.
 
 | Role | English name | Korean name |
 | --- | --- | --- |
-| Main (orchestrates and dispatches) | Conductor | 지휘자 |
-| Every dispatched Agent (umbrella term) | Performer | 수행자 |
-| `work` | Expert | 전문가 |
-| `workLight` | Worker | 작업자 |
-| `explore` | Explorer | 탐색자 |
-| `scribe` | Scribe | 기록자 |
-| `designer` | Designer | 도안자 |
-| `verification` | Verifier | 검증자 |
+| Main session of a chat | Owner | 담당자 |
+| Every dispatched Agent (umbrella term) | Helper | 보조자 |
+| `explore` (read-only research) | Helper · Explore | 보조자 · 탐색 |
+| `workLight` (bounded, already-decided change) | Helper · Fix | 보조자 · 수정 |
+| `work` (multi-file, design or unknown-cause change) | Helper · Build | 보조자 · 개발 |
+| `scribe` (Documents) | Helper · Docs | 보조자 · 문서 |
+| `designer` (raster images) | Helper · Image | 보조자 · 이미지 |
+| `verification` (separate check on request) | Helper · Verify | 보조자 · 검증 |
 
 <a id="content-fidelity"></a>
 
@@ -74,8 +76,8 @@ Use these patterns where useful; simple messages need no template.
 
 - State each fact once. Omit empty sections, routine policy, repeated history and copied
   runtime payloads. Reference exact records for detail without replacing essential context.
-- The conductor sets outcomes and actual boundaries. Leave implementation and check
-  methods to the performer unless required by the Human, accepted contract, project
+- The owner sets outcomes and actual boundaries. Leave implementation and check
+  methods to the helper unless required by the Human, accepted contract, project
   rules or an established dependency. Mark suggestions as optional.
 - Preserve original sources, authority, required structured bindings and meaningful
   status distinctions. Use valid Markdown when structure helps.

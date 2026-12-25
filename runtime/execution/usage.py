@@ -1,6 +1,7 @@
-"""Reported model usage, kept separate from context occupancy and billing."""
+"""Reported model usage and provider-reported cost estimates, kept separate from context occupancy and account billing."""
 from __future__ import annotations
 
+from storage.errors import ContractError
 
 FIELDS = ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens")
 CLI_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
@@ -16,11 +17,16 @@ def context_observation(event, *, provider, observed_at, provider_version=None):
     if event.get("type") != "provider.context":
         return None
     used, window = event.get("usedTokens"), event.get("contextWindowTokens")
-    valid = type(used) is int and used >= 0 and type(window) is int and window > 0
+    # A provider that never reports a window says so (`windowUnknown`, Antigravity, design-main-chat 28.2): its size is
+    # still observed and its window and percentage stay unknown. A missing window otherwise means no observation.
+    counted = type(used) is int and used >= 0
+    windowed = type(window) is int and window > 0
+    valid = counted and windowed
+    sized = valid or (counted and window is None and event.get("windowUnknown") is True)
     return {
         "schemaVersion": 1,
-        "availability": "observed" if valid else "unknown",
-        "usedTokens": used if valid else None,
+        "availability": "observed" if sized else "unknown",
+        "usedTokens": used if sized else None,
         "contextWindowTokens": window if valid else None,
         "usedPercent": used / window * 100 if valid else None,
         "provider": provider,
@@ -69,6 +75,54 @@ def counts(value, names=FIELDS):
     return result
 
 
+class SessionCost:
+    """A run's share of the cost its provider reports for the whole provider session (design-main-chat 32.3).
+
+    Claude's `total_cost_usd` covers the session, a resumed session's earlier turns included (observed 2026-12-21,
+    Claude Code 2.1.335: a resumed one-word turn reported the first turn's cost plus its own). A run's cost is the
+    difference from the session's last reported total: the previous report in this attempt, else the baseline the
+    session file kept (`providerCost`), else zero for a session this attempt created. Without a baseline, or when the
+    total went down, the run's share is unknown, never the session total. Cost is the provider's list-price estimate.
+    """
+
+    def __init__(self, baseline=None, *, new_session=False):
+        self.baseline = baseline if isinstance(baseline, dict) else {}
+        self.new_session = new_session
+        self.previous = None
+        self.cost = 0.0
+        self.reports = 0
+        self.unknown = False
+        self.basis = None
+
+    def observe(self, event):
+        total, session = event.get("sessionCostUsd"), event.get("session_id")
+        if type(total) not in (int, float) or total < 0 or not isinstance(session, str) or not session:
+            return False
+        if self.previous and self.previous[0] == session:
+            before = self.previous[1]
+        elif self.baseline.get("sessionId") == session and type(self.baseline.get("sessionCostUsd")) in (int, float):
+            before = self.baseline["sessionCostUsd"]
+        else:
+            before = 0.0 if self.new_session and self.previous is None else None
+        if before is None or total < before:
+            self.unknown = True
+        else:
+            self.cost += total - before
+        self.previous = (session, total)
+        self.reports += 1
+        if isinstance(event.get("costBasis"), str):
+            self.basis = event["costBasis"]
+        return True
+
+    def record(self):
+        """What the session file keeps for the session's next run."""
+        return {"sessionId": self.previous[0], "sessionCostUsd": self.previous[1]} if self.previous else None
+
+    def snapshot(self):
+        return {"costUsd": round(self.cost, 8) if self.reports and not self.unknown else None,
+                "costReports": self.reports, "costBasis": self.basis}
+
+
 class UsageAccumulator:
     """Count observed usage only; missing counters are unknown, never zero.
 
@@ -76,17 +130,22 @@ class UsageAccumulator:
     its last inference, avoiding charging a resumed session's history again.
     Later notifications contribute deltas; repeated totals contribute nothing.
     This is reported usage, not a guarantee that a failed provider reported all work.
+    Cache writes (Claude only) and cost (`SessionCost`) are kept beside the four counters.
     """
 
-    def __init__(self):
+    def __init__(self, cost=None):
         self.total = {key: 0 for key in FIELDS}
         self.reports = 0
         self.previous = None
         self.turns = set()
         self.discontinuities = 0
         self.native_reports = set()
+        self.cache_write = None
+        self.cost = cost if isinstance(cost, SessionCost) else SessionCost()
 
     def observe(self, event):
+        if event.get("type") == "provider.cost":
+            return self.cost.observe(event)
         if event.get("type") == "token.usage":
             usage = event.get("tokenUsage")
             if not isinstance(usage, dict):
@@ -122,6 +181,9 @@ class UsageAccumulator:
                 if turn in self.turns:
                     return False
                 self.turns.add(turn)
+            written = event["usage"].get("cache_write_input_tokens")
+            if type(written) is int and written >= 0:
+                self.cache_write = (self.cache_write or 0) + written
         else:
             return False
         self.reports += 1
@@ -133,7 +195,11 @@ class UsageAccumulator:
     def snapshot(self):
         return {"schemaVersion": 1, "coverage": "reported" if self.reports else "unavailable",
                 "reports": self.reports, "counterDiscontinuities": self.discontinuities,
-                **(self.total if self.reports else {key: None for key in FIELDS})}
+                **(self.total if self.reports else {key: None for key in FIELDS}),
+                "cacheWriteInputTokens": self.cache_write if self.reports else None, **self.cost.snapshot()}
+
+
+EXTRA_FIELDS = ("cacheWriteInputTokens", "costUsd")
 
 
 def record_attempt(state, attempt, snapshot):
@@ -148,6 +214,30 @@ def record_attempt(state, attempt, snapshot):
         "counterDiscontinuities": sum(value["counterDiscontinuities"] for value in values),
         **{key: sum(value[key] for value in values) if all(value[key] is not None for value in values)
            else None for key in FIELDS},
+        # Older attempt snapshots lack these keys: unknown, like a missing counter.
+        **{key: sum(value[key] for value in values) if all(value.get(key) is not None for value in values)
+           else None for key in EXTRA_FIELDS},
+        "costReports": sum(value.get("costReports", 0) for value in values),
+        "costBasis": next((value["costBasis"] for value in values if value.get("costBasis")), None),
+    }
+
+
+def sum_runs(usages):
+    """One helper's or conversation's usage from its runs' `tokenUsage` (design-main-chat 32.4).
+
+    A run that reported nothing adds nothing and is counted in `unreportedRuns`; a counter a reporting run left
+    unknown makes that total unknown. Cost adds the runs whose cost is known; `costUnknownRuns` counts reporting
+    runs whose provider gave no cost or whose share could not be separated (32.3), so a screen can say so.
+    """
+    reported = [usage for usage in usages if isinstance(usage, dict) and usage.get("reports")]
+    costed = [usage for usage in reported if type(usage.get("costUsd")) in (int, float)]
+    return {
+        "schemaVersion": 1, "runs": len(reported), "unreportedRuns": len(usages) - len(reported),
+        **{key: sum(usage[key] for usage in reported) if reported and all(type(usage.get(key)) is int for usage in reported)
+           else None for key in (*FIELDS, "cacheWriteInputTokens")},
+        "costUsd": round(sum(usage["costUsd"] for usage in costed), 8) if costed else None,
+        "costUnknownRuns": len(reported) - len(costed),
+        "costBasis": next((usage["costBasis"] for usage in costed if usage.get("costBasis")), None),
     }
 
 
@@ -229,3 +319,19 @@ def compare_orchestration(document, read_json):
     return {'schemaVersion': 1, 'kind': 'orchestration-comparison', 'cases': cases,
             'provenance': document.get('provenance'),
             'accounting': 'Run usage includes attempts/retries; cached input and reasoning output are subsets. Detail read usage is already included in its run when reported. Missing observations are null, never zero. Static text bytes are not measured model token savings.'}
+
+
+def dispatched_usage(loop, find_run):
+    """A helper's runs (every dispatch, Work and Verification) summed by `sum_runs`; `find_run(agent, run)` reads one."""
+    usages, seen = [], set()
+    for item in loop.get("dispatchHistory", []) if isinstance(loop, dict) else []:
+        key = (item.get("agentId"), item.get("runId")) if isinstance(item, dict) else (None, None)
+        if not all(isinstance(value, str) for value in key) or key in seen:
+            continue
+        seen.add(key)
+        try:
+            run = find_run(*key)
+        except (ContractError, OSError, ValueError):  # A deleted or unreadable run reported nothing.
+            run = None
+        usages.append(run.get("tokenUsage") if isinstance(run, dict) else None)
+    return usages

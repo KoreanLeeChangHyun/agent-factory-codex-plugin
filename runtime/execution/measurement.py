@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from runs import trace
+from storage import trace
 
 
 class AttemptMeasurement:

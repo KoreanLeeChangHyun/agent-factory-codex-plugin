@@ -22,8 +22,8 @@
   (Human decision 2026-10-20, message `2159d770`, removed their write limits).
 - The Human-facing host captures each role's model settings with the Main run (`exec.py --agent-models`,
   capability `roleModelCandidates`). A role holds one fixed model, or several candidates, each with its own
-  model, reasoning effort and Fast. When a role's candidates have `selection: conductor`, choose one candidate
-  per task by fit (scope, difficulty, needed tools) and pass its exact model with `--work-model` (or
+  model, reasoning effort and Fast. When a role's stored `selection` is `conductor` (kept value: the
+  owner chooses), choose one candidate per task by fit (scope, difficulty, needed tools) and pass its exact model with `--work-model` (or
   `--verification-model`) and the reason with `--work-model-reason` (or `--verification-model-reason`); the
   runtime rejects a candidate choice without a reason and fills the candidate's own effort and Fast. A fixed
   role keeps its model. A model you pass explicitly always wins, so a model the Human names in the request is
@@ -57,7 +57,8 @@
 ### 6.3. Standalone settings and authority
 
 - For standalone `exec.py submit/send`, use `--model`, `--reasoning-effort`, and `--fast`/`--no-fast`.
-- Fast selects Codex's service tier independently of reasoning effort. Preserve both values exactly. Role Fast is omitted for non-Codex providers.
+- Fast selects Codex's service tier, or Claude Code's fast mode on Opus 5.5, Opus 5 and Opus 4.8, independently of
+  reasoning effort. Preserve both values exactly. Role Fast is omitted for models without either.
 - Model settings do not change execution authority or add an agent to the route.
 
 ### 6.4. Profile tools

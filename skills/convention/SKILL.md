@@ -25,6 +25,7 @@ metadata:
 | Managed roles, modes, sessions and receipts | [Agent](../agent/SKILL.md) |
 | Communication, decisions, development, testing, research and interview | Convention |
 | Document types, writing, packages, storage and sync | [Document](../document/SKILL.md) |
+| Domain directory layout and placing new code | [Structure](../structure/SKILL.md) |
 | Standalone deliverables | Convention [Artifacts](#artifacts) |
 
 <a id="human-communication"></a>

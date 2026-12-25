@@ -24,9 +24,32 @@
   Preserve the task's authority. Verify the format and provide a clickable file link;
   distinguish saved output from rendered or visually inspected output.
 
+<a id="versioned-artifacts"></a>
+
+## 2. Versioned artifacts
+
+- When a conversation hands the Human a standalone result to look at (HTML page, Markdown
+  document, SVG or raster image, Archify diagram, CSV/JSON table or chart, code or text),
+  create it with `artifact.py create` (native tool `artifact_create`) instead of writing the
+  file directly. The chat opens it beside the conversation; the project artifact list shows it.
+- Revise it with `artifact.py update --id <art-…>` (`artifact_update`). Every version is a
+  new file `docs/artifact/<domain>/<topic>__v<N>.<ext>`; existing files are never replaced.
+  Pass the full new content, not a patch.
+- A Human comment arrives as a request naming the artifact id, version, selected excerpt and
+  comment id. Revise with `update --resolves <cmt-…>` so the comment is marked resolved.
+- `--type` decides the viewer: `html` renders in a sandboxed frame without network, so embed
+  styles, scripts and images, and attach handlers from `<script>` (inline `on…=` attributes
+  do not run). `data` is CSV or JSON; JSON `{"chart": "bar"|"line", "labels":
+  [...], "series": [{"name": ..., "values": [...]}]}` also draws a chart. `diagram` is
+  Archify JSON. `code` needs `--ext`.
+- An existing flat `docs/artifact` file can be delivered with `create --from-file`; it becomes
+  v1 as it is. Records (versions, authors, source conversation, comments) live in project
+  runtime storage, never in `index.json`. Files without a record still appear in `list`.
+- `list`, `show` and `export` read and copy; they never change existing artifact files.
+
 <a id="git"></a>
 
-## 2. Git handling of `docs/`
+## 3. Git handling of `docs/`
 
 - Commit canonical Documents (`skills/`, `refined/`), Original source records and artifact
   deliverables. Keep `lessons-learned/` local; only adopted rules move into committed Documents.
@@ -44,7 +67,7 @@
 - The mode, creating a repository and untracking reported files are Human choices. Never run
   `git init`, untrack, commit or change the index from these commands or a recording operation.
 
-## 3. Domain selection
+## 4. Domain selection
 
 First exclude canonical Documents, live source and runtime storage. An explicit
 release bundle belongs in `release`; a version number alone does not make a release.
@@ -65,7 +88,7 @@ implies no approval, correctness, publication or Verification pass.
 | `release` | Versioned release packages, installers, checksums, signatures and retained distribution snapshots. |
 | `other` | A real deliverable outside the above domains; record its type and classification reason in the index. |
 
-## 4. Reorganization and checks
+## 5. Reorganization and checks
 
 - Inventory existing files and incoming links before moving them. Preserve provenance,
   bytes and archive member paths; verify every file's size and SHA-256 before removing

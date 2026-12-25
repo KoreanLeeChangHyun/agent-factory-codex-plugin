@@ -6,7 +6,7 @@ from . import command
 
 def inspect_capabilities(executable, **kwargs):
     capabilities = dict(native_codex.inspect_capabilities(executable, **kwargs))
-    from tasks.modes import TASK_MODES
+    from contracts.modes import TASK_MODES
     modes = [mode for mode in TASK_MODES if mode not in ("plan", "plan-work", "plan-work-verification")
              or capabilities.get("submit", {}).get("plan") is True]
     for operation in ("submit", "send"):
@@ -62,6 +62,9 @@ def discover_policy(args, working_root, **kwargs):
 
 def prepare(session, state, request):
     from pathlib import Path
+    from execution.conversation import checkpoints
+    # Codex keeps no file checkpoints (thread/revert changes only conversation history), so Agent Factory stores one (F14).
+    checkpoints.capture(state, session)
     from storage.files import atomic_write_json, update_json
     execution = state.get("executionOptions", {})
     if (execution.get("taskMode") in ("plan", "plan-work", "plan-work-verification")
@@ -116,3 +119,19 @@ def persisted_fields(session):
 def goal_command(runtime, args, root, session):
     from .control import goal_command as command
     return command(runtime, args, root, session)
+
+
+# How this provider compacts a conversation (design-main-chat 28.1); exec.py capabilities reports it. The app-server's
+# `thread/compact/start` takes only `threadId`, and Codex keeps the summary as an encrypted `compaction` item
+# (observed with codex-cli 0.173.0, 2026-12-21).
+COMPACTION = {"mode": "in-place", "instructions": False,
+              "instructionsReason": "Codex compaction (thread/compact/start) takes no summary instructions",
+              "summary": False, "summaryReason": "Codex keeps the compaction summary encrypted", "auto": True, "window": True}
+
+
+def compact_conversation(session, instructions=None):
+    """Compact the session's current thread in place; returns before/after usage when Codex reports it."""
+    if instructions:
+        raise ValueError(COMPACTION["instructionsReason"])
+    result = native_codex.compact_thread_process(session)
+    return {"sessionId": result["threadId"], "before": result.get("before"), "after": result.get("usage")}

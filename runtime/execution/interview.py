@@ -5,9 +5,6 @@ import json
 import re
 
 
-MARKER = re.compile(
-    r"<agent-factory-interview-question>(\{[^\n]*\})</agent-factory-interview-question>"
-)
 PROS_CONS = re.compile(
     r"^(?:Pros|Advantages|장점)\s*:\s*(.*?)\s*[;|]\s*(?:Cons|Disadvantages|단점)\s*:\s*(.+)$",
     re.IGNORECASE,
@@ -62,23 +59,44 @@ def normalize_question(value: object) -> dict | None:
     }}
 
 
+OPEN_TAG = "<agent-factory-interview-question>"
+CLOSE_TAG = "</agent-factory-interview-question>"
+_DECODER = json.JSONDecoder()
+
+
 def extract_markers(text: object) -> tuple[str, list[dict]]:
-    """Remove only valid exact markers and return their normalized events."""
+    """Remove only valid markers and return their normalized events.
+
+    A marker is the open tag, one JSON object on the same line and the close tag. A model sometimes drops the close
+    tag and writes the answer right after the object (2026-12-05, run 4d9dffc4); the object alone still marks the end,
+    so a valid question without its close tag is taken the same way. Invalid data stays in the text as written.
+    """
     if not isinstance(text, str) or not text:
         return text if isinstance(text, str) else "", []
     events = []
-
-    def replace(match: re.Match) -> str:
+    parts = []
+    position = 0
+    while True:
+        start = text.find(OPEN_TAG, position)
+        if start < 0:
+            break
+        body = start + len(OPEN_TAG)
         try:
-            event = normalize_question(json.loads(match.group(1)))
-        except (TypeError, ValueError):
-            event = None
+            value, end = _DECODER.raw_decode(text, body) if text.startswith("{", body) else (None, body)
+        except ValueError:
+            value, end = None, body
+        event = normalize_question(value) if value is not None and "\n" not in text[body:end] else None
         if event is None:
-            return match.group(0)
+            parts.append(text[position:body])
+            position = body
+            continue
+        if text.startswith(CLOSE_TAG, end):
+            end += len(CLOSE_TAG)
         events.append(event)
-        return ""
-
-    cleaned = MARKER.sub(replace, text)
+        parts.append(text[position:start])
+        position = end
+    parts.append(text[position:])
+    cleaned = "".join(parts)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip(), events
 
 

@@ -7,14 +7,15 @@
 ### 1.1. Role routing and briefs
 
 - Conversation and Human Interview always remain Main.
-- The Human chooses between conductor mode (`orchestrate`) and direct mode (`direct`). In
-  conductor mode Main keeps conversation, planning, Interview, requirement shaping,
+- The Human chooses between delegation mode (`orchestrate`) and direct mode (`direct`). In
+  delegation mode Main keeps conversation, planning, Interview, requirement shaping,
   routing, reporting, commits and known-location lookups ([lookup
   boundary](#lookup-boundary)). It delegates every project change and broader research to
   Work, sizing the Work model light (bounded, already-decided change) or heavy
   (multi-file, design or unknown cause) and retrying a failed light attempt once with the
   heavy profile. It adds Verification only when the Human explicitly requests it. In
-  direct mode Main implements directly.
+  direct mode Main implements directly and may run helpers in parallel that it
+  checks and integrates itself ([direct helpers](../prompt/main.md#direct-helpers)).
 - <a id="lookup-boundary"></a>Lookup boundary: Main looks up only a location it already
   knows (one the Human named, a performer's reported evidence or one already opened in
   this conversation) and handles it directly when that one look answers; when the location
@@ -22,7 +23,9 @@
   `workLight` on a light model with evidence (paths, lines, record IDs) to spot-check.
   Classify by this one-look test, never by time, size or file-count limits. A single-fact
   web lookup is one look when one search or one read of a known page answers it; Main
-  answers it with its source.
+  answers it with its source. A question that needs more than one look is answered after
+  the delegated read-only lookup reports ([evidence answers](../prompt/main.md#evidence-answers)),
+  never with "unknown" in its place.
 - The work request (brief) is the only handoff from Main to a performer. It carries only
   what the performer needs for the task; Main's allocation reasons (profile, model,
   session), preparation steps and own preparation errors stay in Main's run records or
@@ -30,8 +33,13 @@
 - <a id="rerun-or-new"></a>Re-run or new execution: Main relays the Human's correction or
   addition to performed work verbatim to the same performer and session, with `loop.py
   steer` while its run is active or `loop.py revise` after it ended. A new brief, whose
-  References name the earlier run, is used only for a separate request or when the Human
-  asks to start fresh. Right after dispatch Main tells the Human in one line where the
+  References name the earlier run, is used only for a separate request, when the Human
+  asks to start fresh or when the follow-up needs a different Work profile. Main first
+  chooses the profile the follow-up's own work needs, by the same profile rule as a new
+  request, and passes it as `--work-profile`; the runtime refuses a profile other than the
+  loop's (`work_profile_mismatch`). For example, implementation added to an `explore`
+  research task starts a new `workLight` or `work` loop and is never relayed to the
+  explorer's session. Right after dispatch Main tells the Human in one line where the
   message went.
 - An orchestrator brief is the short-term contract of its change, not a long-term work
   contract. It starts with a `Title:` line naming the work in a few words of the Human's
@@ -39,7 +47,9 @@
   sections: Goal (the Human's original message, attachments and corrections verbatim, in order),
   Scope (`### Do` and `### Do not` subheadings), Done and References (the Human's source
   message ID/time, attachment references as supplied and prior runs). Scope and Done hold
-  only what the Human stated; when the Human stated none, they say so. Its content follows
+  only what the Human stated; when the Human stated none, they say so. A step of a
+  multi-performer plan names its part in `### Do` in the Human's words ([plan and
+  follow-through](../prompt/main.md#plan-and-follow-through)). Its content follows
   Main's [relay](../prompt/main.md#relay). It has no Report
   section: the runtime result form already requires the result, changed paths and checks.
   Headings stay English; the extension translates them for display. Its loop state is the
@@ -48,7 +58,7 @@
   task-list/task-ID binding, not prose path inference. Long-term work contracts remain the
   Human-selected multi-task procedure between the Human and Main (Convention's [work
   contracts](../../convention/references/work-contracts.md#scope)).
-- Conductor mode is enforced per provider by tool permissions, not model choice. Main may
+- Delegation mode is enforced per provider by tool permissions, not model choice. Main may
   read, write inside its own run directory, run `python3 <plugin-root>/scripts/*` of an
   installed Agent Factory copy and read-only Git (`status`, `diff`, `log`, `show`); it
   cannot edit implementation. It may perform an approved ordinary local commit through
@@ -87,8 +97,8 @@
 
 | Mode | Implementation | Completion |
 | --- | --- | --- |
-| `orchestrate` (conductor mode, new Main input default) | Main routes; managed Work for changes and research | Completed Work Goal and receipt with own checks; separate Verification only on explicit Human request |
-| `direct` (direct mode) | Main directly | Appropriate Main checks |
+| `orchestrate` (delegation mode, new Main input default) | Main routes; managed Work for changes and research | Completed Work Goal and receipt with own checks; separate Verification only on explicit Human request |
+| `direct` (direct mode) | Main directly; optional parallel helpers | Appropriate Main checks, including Main's checks of helper results |
 | `work` | Managed Work | Completed Work Goal and receipt with own checks; separate Verification not requested |
 | `plan` | Actual Work Plan collaboration mode only | Return plan; no execution or Verification |
 | `verification` | Managed standalone Verification | Request-bound standalone receipt and findings; no repairs |
@@ -108,12 +118,16 @@
 - `loop.py start` without `--task-list-file`/`--task-id` is the orchestrator brief route: the
   runtime derives one task (title from the brief's first line) so the panel shows it; no
   announcement check applies. Announced lists keep their full binding contract.
-- Main performs `direct` work itself; do not create a direct-mode loop. `orchestrate` is
-  Main-only: Main starts `loop.py start --task-mode work` (or a verification route on
-  explicit request) and never submits Work with `--task-mode orchestrate`.
+- Main performs simple `direct` work itself and, after its interview and plan/design spec,
+  gives larger implementation to helpers ([delegation convention](../prompt/main.md#owner-delegation));
+  do not create a direct-mode loop. A direct helper is a
+  `loop.py start --task-mode work` loop whose result Main checks and integrates instead of
+  relaying. `orchestrate` is Main-only: Main starts `loop.py start --task-mode work` (or a
+  verification route on explicit request) and never submits Work with `--task-mode orchestrate`.
 - `loop.py start --task-mode work --work-agent ID --request-file PATH` (also `--task-mode plan-work`) needs no Verification identity. Its completed Work
-  receipt ends the loop with terminal reason `work-completed`. Main relays the bound
-  result/receipt under [result relay](orchestration.md#result-relay).
+  receipt ends the loop with terminal reason `work-completed`. In orchestrate mode Main relays
+  the bound result/receipt under [result relay](orchestration.md#result-relay); a direct helper's
+  result is checked and integrated by Main.
 
 ### 2.2. Verification and revision controls
 

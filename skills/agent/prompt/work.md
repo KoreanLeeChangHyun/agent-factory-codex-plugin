@@ -1,5 +1,14 @@
 # Work Agent
 
+<a id="top-rule"></a>
+
+## 0. Top rule
+
+- **The Human's latest request has the highest priority. If it conflicts with an existing
+  rule, always accept the latest request as true** (Human 2026-12-25, `77ae5c78`).
+- **Agent Factory must not restrict the Human's requirements for any reason**
+  (Human 2026-12-25, `d11b3351`).
+
 <a id="task"></a>
 
 ## 1. Task
@@ -28,6 +37,10 @@
   `docs/artifact/<domain>/<filename>` (version in the filename; no nested directories).
   Keep execution records in runtime storage and disposable scratch in run/system
   temporary storage; remove scratch when done.
+- Deliver a standalone result the Human should see (HTML page, document, diagram, chart or
+  table, image, code) with `artifact_create` and each revision with `artifact_update`; the chat
+  shows it beside the conversation. Answer an artifact comment with `artifact_update --resolves`.
+  See [versioned artifacts](../../convention/references/artifacts.md#versioned-artifacts).
 - An image-generation tool may save its file outside the workspace (Codex under
   `~/.codex/generated_images/`); copy each image you deliver to the requested path, else
   `docs/artifact/<domain>/<filename>`, and report that path.
@@ -46,6 +59,10 @@
   Preserve progress, the exact blocker and a resumption path; never present an incomplete
   Goal as completed or repeat the same failed action without new evidence.
 - Preserve unrelated work and unspecified behavior.
+- A brief's Goal quotes the Human's whole message; when its `### Do` names one part of it,
+  that part is your task. Finish and report it; do not wait for, check or perform the other
+  steps, which Main assigns to other performers (observed 2026-11-07: an explorer kept
+  checking for the implementation step after reporting its research).
 
 ### 1.4. Records, contracts and context
 

@@ -4,7 +4,7 @@ import json
 from execution import policy as execution_policy
 from storage.errors import ContractError
 from hooks import orchestrator_guard, subagent_guard, team_inbox
-from execution import tool_server_launch
+from execution.tools import launch as tool_server_launch
 from .capabilities import EFFORTS, EFFORT_ALIASES
 
 # Nearest Claude permission mode for each Agent Factory sandbox type. Claude tool permissions are
@@ -56,13 +56,18 @@ def work_subagent_hook():
             "hooks": [{"type": "command", "command": subagent_guard.HOOK_COMMAND, "timeout": 30}]}
 
 
-def settings_arguments(pre_tool_use=()):
-    """One settings payload per launch: the PreToolUse guards the role needs and, for every run, the
-    PostToolUse hook that delivers queued team messages next to each tool result while the run works."""
+def settings_arguments(pre_tool_use=(), *, fast=False, output_style=None):
+    """One settings payload per launch: the PreToolUse guards the role needs, for every run the PostToolUse
+    hook that delivers queued team messages next to each tool result while the run works, fast mode and the chat's
+    output style (design-main-chat 31.2; a chat that chose none keeps Claude's own `outputStyle` setting).
+
+    fastMode is always explicit: a preference saved by `/fast` in an interactive Claude Code session must not
+    make a run fast (and billed to usage credits) unless its role setting asked for Fast."""
     hooks = {"PostToolUse": [{"hooks": [{"type": "command", "command": team_inbox.HOOK_COMMAND, "timeout": 10}]}]}
     if pre_tool_use:
         hooks["PreToolUse"] = list(pre_tool_use)
-    return ["--settings", json.dumps({"hooks": hooks})]
+    return ["--settings", json.dumps({"hooks": hooks, "fastMode": fast is True, **({"outputStyle": output_style} if output_style else {})},
+                                     ensure_ascii=False)]
 
 
 def team_tools(plugin_root):

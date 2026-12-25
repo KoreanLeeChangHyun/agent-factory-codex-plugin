@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 
 from storage.errors import ContractError
-from tasks import model_affinity
+from tasks.models import affinity as model_affinity
 
 
 def validate(tasks):
@@ -46,8 +46,8 @@ def validate(tasks):
         exact(value, {'schemaVersion', 'unitReason', 'profile', 'session', 'inputs',
                       'dependencies', 'readScope', 'writeScopeReason', 'sharedResources', 'parallelCandidate'},
               optional={'domain', 'taskType', 'modelRecommendation'})
-        # Optional work area named by Main (for example "extension UI"); never a profile, role or model.
-        # Absent means unclassified; the runtime neither infers nor normalizes it beyond exact validation.
+        # Legacy: work-area domains were removed (Human decision 2026-11-05). Allocations accepted earlier may still
+        # carry a `domain` name; it stays readable so their loops can be revised, and nothing uses it.
         if 'domain' in value:
             domain = value['domain']
             if (not isinstance(domain, str) or not domain.strip() or domain != domain.strip() or len(domain) > 80

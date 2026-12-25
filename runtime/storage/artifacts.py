@@ -49,16 +49,13 @@ def layout_errors(root: Path) -> list[str]:
     if not root.is_dir():
         return [f"Missing artifact root: {root}"]
     errors = []
-    for name in DOMAINS:
-        if not (root / name).is_dir():
-            errors.append(f"Missing domain: {name}")
+    errors.extend(f"Missing domain: {name}" for name in DOMAINS if not (root / name).is_dir())
     for entry in sorted(root.iterdir()):
         if entry.is_symlink():
             errors.append(f"Symlink forbidden: {entry.name}")
         elif entry.name in DOMAINS and entry.is_dir():
-            for child in sorted(entry.iterdir()):
-                if child.is_symlink() or not child.is_file():
-                    errors.append(f"Only regular files allowed: {entry.name}/{child.name}")
+            errors.extend(f"Only regular files allowed: {entry.name}/{child.name}"
+                          for child in sorted(entry.iterdir()) if child.is_symlink() or not child.is_file())
         elif entry.name not in CONTROL_FILES or not entry.is_file():
             errors.append(f"Unexpected root entry: {entry.name}")
     return errors

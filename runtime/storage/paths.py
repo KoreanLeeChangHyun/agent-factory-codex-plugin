@@ -6,6 +6,8 @@ Read-only discovery never initializes storage. Rebinding is an explicit operatio
 from __future__ import annotations
 
 import contextlib
+import errno
+import functools
 import json
 import os
 import re
@@ -20,8 +22,12 @@ PROJECT_ID = re.compile(r"project-[a-f0-9]{32}\Z")
 _BINDINGS: dict[str, dict] = {}
 
 
+_PATH = type(Path())
+
+
 def absolute(value) -> Path:
-    path = Path(value).expanduser()
+    # A concrete Path is immutable: reuse it (and its parsed parts) instead of parsing a copy.
+    path = (value if type(value) is _PATH else Path(value)).expanduser()
     if not path.is_absolute() or '..' in path.parts:
         raise ValueError('runtime paths must be absolute without traversal')
     return path
@@ -30,12 +36,15 @@ def absolute(value) -> Path:
 def inspect(path: Path, *, missing=False):
     """Reject links at every component, including custom-home ancestors."""
     path = absolute(path)
-    # Same lstat walk as joining Path objects, without one Path allocation per component.
-    cursor = path.anchor
+    # Same lstat walk as joining Path objects, without one Path allocation per component. A plain `/` root
+    # concatenates (os.path.join gives the same text there); other anchors keep os.path.join.
+    anchor = path.anchor
+    simple = anchor == os.sep and not portable.WINDOWS
+    cursor = '' if simple else anchor
     parts = path.parts[1:]
     last = len(parts) - 1
     for position, part in enumerate(parts):
-        cursor = os.path.join(cursor, part)
+        cursor = cursor + os.sep + part if simple else os.path.join(cursor, part)
         try:
             info = os.lstat(cursor)
         except FileNotFoundError:
@@ -95,12 +104,17 @@ def write(path: Path, value):
     inspect(path, missing=True)
     temporary = path.with_name('.' + path.name + '.' + uuid.uuid4().hex)
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | portable.O_NOFOLLOW | portable.O_BINARY, 0o600)
-    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
-        json.dump(value, stream, sort_keys=True, indent=2)
-        stream.write('\n')
-        stream.flush()
-        os.fsync(stream.fileno())
-    portable.replace(temporary, path)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
+            json.dump(value, stream, sort_keys=True, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        portable.replace(temporary, path)
+    finally:
+        # A failed write (disk full, file size limit) leaves the target as it was and no partial temporary file.
+        with contextlib.suppress(FileNotFoundError):
+            temporary.unlink()
     portable.fsync_directory(path.parent)
 
 
@@ -217,13 +231,55 @@ def arguments(root):
     return ['--runtime-home', value['home'], '--project-id', value['projectId']]
 
 
-def anchor(path):
+@functools.lru_cache(maxsize=None)
+def _normal(root: str) -> str:
+    return str(Path(root))
+
+
+def _inside(path: Path, root: str) -> bool:
+    """`path.is_relative_to(root)` as a string prefix test on POSIX, where both are normalized (performance D1: one
+    Path per bound root on every runtime JSON read was a third of its cost)."""
+    if portable.WINDOWS:
+        return path.is_relative_to(root)
+    text, base = str(path), _normal(root)
+    return base == os.sep or text == base or text.startswith(base + os.sep)
+
+
+def _runtime_root(path) -> str:
+    """`str(anchor(path))` without building the Path."""
     path = absolute(path)
     for value in _BINDINGS.values():
-        if value['runtimeRoot'] and path.is_relative_to(value['runtimeRoot']):
+        if value['runtimeRoot'] and _inside(path, value['runtimeRoot']):
             inspect(path, missing=True)
-            return Path(value['runtimeRoot'])
+            return _normal(value['runtimeRoot'])
     raise ValueError('path is outside the pinned managed runtime')
+
+
+def anchor(path):
+    return Path(_runtime_root(path))
+
+
+@functools.lru_cache(maxsize=None)
+def _records(runtime: str) -> tuple[str, str, str]:
+    """The runtime's migration marker, pending migration and relocation record paths, as `Path(runtime) / name` text."""
+    return tuple(os.path.join(runtime, name) for name in ('migration.json', 'migration-pending.json', 'relocation.json'))
+
+
+_IGNORED_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
+_IGNORED_WINERRORS = (21, 123, 1921)
+
+
+def _exists(path: str) -> bool:
+    """`Path(path).exists()` on text: a missing path is False, any other OS error still raises."""
+    try:
+        os.stat(path)
+    except OSError as error:
+        if getattr(error, 'errno', None) not in _IGNORED_ERRNOS and getattr(error, 'winerror', None) not in _IGNORED_WINERRORS:
+            raise
+        return False
+    except ValueError:
+        return False
+    return True
 
 
 def project_for(path):
@@ -258,20 +314,26 @@ def rebind(home, identity, old_root, new_root):
     return resolve(Path(new), home=base, project_id=identity)
 
 
+_PROJECTED = frozenset({'state.json', 'session.json', 'native-session.json', 'response.schema.json'})
+_LOCATOR_FIELDS = frozenset({'statePath', 'requestPath', 'resultPath', 'eventsPath', 'heartbeatPath',
+                             'responseSchemaPath', 'receiptPath', 'receiptSchemaPath', 'capabilityBindingPath',
+                             'nativeSessionPath', 'originalRequestPath'})
+
+
 def project_json(path, value):
     """Resolve historical operational locators without rewriting archived evidence."""
     try:
-        runtime = anchor(path)
+        runtime = _runtime_root(path)
     except ValueError:
         return value
-    marker = runtime / 'migration.json'
-    pending = runtime / 'migration-pending.json'
-    if pending.exists() and not marker.exists():
+    # Record paths stay text: building three Paths per read was most of this function's own cost (performance D1).
+    marker, pending, relocation = _records(runtime)
+    if _exists(pending) and not _exists(marker):
         raise ValueError('migration publication is pending recovery')
-    binding = next(b for b in _BINDINGS.values() if b['runtimeRoot'] == str(runtime))
-    if path.name not in {'state.json', 'session.json', 'native-session.json', 'response.schema.json'}:
+    binding = next(b for b in _BINDINGS.values() if b['runtimeRoot'] == runtime)
+    if path.name not in _PROJECTED:
         return value
-    migrated = marker.exists()
+    migrated = _exists(marker)
     if migrated:
         from storage import migration
         record = read(marker)
@@ -295,11 +357,9 @@ def project_json(path, value):
                 raise ValueError('invalid legacy Agent locator')
             return str(Path(project['agentsRoot']) / rel)
         return item
-    fields = {'statePath', 'requestPath', 'resultPath', 'eventsPath', 'heartbeatPath',
-              'responseSchemaPath', 'receiptPath', 'receiptSchemaPath', 'capabilityBindingPath',
-              'nativeSessionPath', 'originalRequestPath'}
-    for key in fields.intersection(result):
-        result[key] = locator(result[key])
+    if migrated:  # Unmigrated, every locator is returned unchanged.
+        for key in _LOCATOR_FIELDS.intersection(result):
+            result[key] = locator(result[key])
     if path.name == 'response.schema.json':
         field = result.get('properties', {}).get('resultPath', {})
         if 'const' in field:
@@ -314,19 +374,27 @@ def project_json(path, value):
             for entry in collection.values():
                 if isinstance(entry, dict) and 'path' in entry:
                     entry['path'] = locator(entry['path'])
+    # One projection checks and reads the relocation record at most once each, in the original order.
+    moved = {}
+    def relocated():
+        if 'exists' not in moved:
+            moved['exists'] = _exists(relocation)
+        return moved['exists']
+    def move_record():
+        if 'record' not in moved:
+            moved['record'] = read(relocation)
+        return moved['record']
     if path.name in {'session.json', 'native-session.json'} or '/loops/' in str(path):
-        relocation = runtime / 'relocation.json'
-        if relocation.exists():
-            move = read(relocation)
+        if relocated():
+            move = move_record()
             if result.get('projectRoot') in move['fromRoots'] and move['projectRoot'] == binding['projectRoot']:
                 result['projectRoot'] = binding['projectRoot']
     if path.name in {'session.json', 'native-session.json', 'state.json'}:
         previous_binding = result.get('runtimeBinding')
         if previous_binding is not None and previous_binding != binding:
-            relocation = runtime / 'relocation.json'
-            if not relocation.exists() or not isinstance(previous_binding, dict):
+            if not relocated() or not isinstance(previous_binding, dict):
                 raise ValueError('persisted runtime binding mismatch')
-            move = read(relocation)
+            move = move_record()
             old_root = previous_binding.get('projectRoot')
             if old_root not in move['fromRoots'] or previous_binding != {**binding, 'projectRoot': old_root}:
                 raise ValueError('persisted runtime binding mismatch')

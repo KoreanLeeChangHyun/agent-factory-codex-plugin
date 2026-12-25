@@ -46,11 +46,20 @@ Required: `--request-file REQUEST_FILE`, `--work-agent WORK_AGENT`
 - `--verification-capability-binding-file VERIFICATION_CAPABILITY_BINDING_FILE`
 - `--max-revisions MAX_REVISIONS`: Work revisions per task after failed Verification before the loop stops for a Human decision; 0 is unlimited
 - `--receipt-recovery {auto,manual}`: auto gives Work one repair turn for an allowlisted receipt failure; manual stops for recover-receipt
+- `--retry-of WORK_AGENT/LOOP_ID`: This Main's failed loop whose task this loop takes over; the chat then shows that failure as handed over
 
 ## `status`
 Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`
 
 ## `heal`
+Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`
+- `--sandbox {read-only,workspace-write,danger-full-access}`
+- `--execution-policy-file EXECUTION_POLICY_FILE`
+- `--approval-policy {never,on-request,untrusted,on-failure}`
+- `--network-access | --no-network-access`
+- `--writable-root WRITABLE_ROOT`
+
+## `sweep`
 Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`
 - `--sandbox {read-only,workspace-write,danger-full-access}`
 - `--execution-policy-file EXECUTION_POLICY_FILE`
@@ -111,9 +120,11 @@ One of: `--response-file` | `--response-json`
 
 ## `steer`
 Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`, `--actor {main,human}`, `--authorization-reference AUTHORIZATION_REFERENCE`, `--decision-evidence DECISION_EVIDENCE`, `--task-id TASK_ID`, `--run-id RUN_ID`, `--message MESSAGE`
+- `--work-profile {work,workLight,explore,scribe,designer}`: Work profile this follow-up needs; required for actor main and must equal the loop's profile, otherwise start a new loop with that profile
 
 ## `revise`
 Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`, `--actor {main,human}`, `--authorization-reference AUTHORIZATION_REFERENCE`, `--decision-evidence DECISION_EVIDENCE`, `--workflow-id WORKFLOW_ID`, `--task-id TASK_ID`, `--run-id RUN_ID`, `--message MESSAGE`
+- `--work-profile {work,workLight,explore,scribe,designer}`: Work profile this follow-up needs; required for actor main and must equal the loop's profile, otherwise start a new loop with that profile
 
 ## `retry-preparation`
 Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`, `--actor {main,human}`, `--authorization-reference AUTHORIZATION_REFERENCE`, `--decision-evidence DECISION_EVIDENCE`, `--task-id TASK_ID`
@@ -129,7 +140,16 @@ Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`, `--actor {main,human}`
 - `--reason REASON`: Why the task moves, recorded in the handoff bundle
 - `--trigger {human,quota}`: quota: the provider's usage limit ran out; Main may then hand off to another provider itself
 
-## `team-roster`: Workers by domain with availability, current, queued, waiting and failed tasks
+## `restart`
+Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`, `--actor {main,human}`, `--authorization-reference AUTHORIZATION_REFERENCE`, `--decision-evidence DECISION_EVIDENCE`
+
+## `workspace`
+Required: `--work-agent WORK_AGENT`, `--loop-id LOOP_ID`, `--actor {main,human}`, `--authorization-reference AUTHORIZATION_REFERENCE`, `--decision-evidence DECISION_EVIDENCE`, `--action {merge,discard}`
+
+## `status-many`
+Required: `--loop LOOP`
+
+## `team-roster`: Workers with availability, current, queued, waiting and failed tasks
 - `--field FIELD`: Select a JSON Pointer before paging; strings are returned verbatim
 - `--offset OFFSET`: Zero-based Unicode character offset (enables paging)
 - `--length LENGTH`: Characters per page, default 4000; no total document limit
@@ -148,7 +168,6 @@ Required: `--role {work,verification}`
 - `--work-profile {work,workLight,explore,scribe,designer}`
 - `--human-approval-policy {required,bypass}`
 - `--sandbox SANDBOX`
-- `--domain DOMAIN`: Allocation domain name; same-domain workers are listed first, others stay eligible
 
 ## `team-history`: One worker's tasks with every run's exact request, result and receipt
 Required: `--agent AGENT`

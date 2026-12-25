@@ -77,3 +77,16 @@ def permission_arguments(session, working_directory):
             if str(root) != str(working_directory):
                 arguments += ["--add-dir", str(root)]
     return arguments
+
+
+# agy's own execution modes for the chat's permission modes (design-main-chat 26.3). Print mode cannot ask per
+# tool, so `default` has no agy equivalent; a mode never grants more than the captured policy.
+AGY_MODES = {"acceptEdits": "accept-edits", "auto": "auto"}
+
+
+def mode_arguments(mode, session, working_directory):
+    policy = sandbox(session)
+    if mode == "bypassPermissions" and policy["type"] == SKIP_PERMISSIONS:
+        return ["--dangerously-skip-permissions"]
+    arguments = permission_arguments(session, working_directory) if policy["type"] != SKIP_PERMISSIONS else []
+    return [*arguments, "--mode", AGY_MODES.get(mode, "accept-edits")]

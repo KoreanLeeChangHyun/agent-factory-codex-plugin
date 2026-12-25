@@ -149,7 +149,7 @@
 
 - Main chooses performer count and session reuse from context continuity, dependencies, write
   overlap, shared resources and coordination cost.
-- Do not equate task count with performer count or create a performer for every domain automatically.
+- Do not equate task count with performer count or create a performer for every work area automatically.
 - Preserve the captured execution route and Human authority.
 
 ### 5.2. Per-task assignment in one loop
@@ -203,6 +203,10 @@
 - `loop.py steer` records an authorized in-scope addition bound to task/run IDs. Queued means
   waiting for a safe Work turn boundary, not live delivery; delivered records the accepted
   continuation run. Reuse the authorization reference to deduplicate a repeated submission.
+- Main's `loop.py steer` and `loop.py revise` require `--work-profile`, the profile the
+  follow-up needs; a profile other than the loop's fails with `work_profile_mismatch` and
+  the follow-up starts a new loop ([re-run or new](execution-modes.md#rerun-or-new)). The
+  Human's own control-center follow-up may omit it.
 - Reconcile a completed loop to retry safe pending cleanup. Unpreserved files remain intact.
 
 

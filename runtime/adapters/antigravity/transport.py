@@ -17,18 +17,21 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from adapters.antigravity.command import (  # noqa: F401 - re-exported for callers and tests
-    EXECUTE_REQUEST, PLAN_MODES, PLAN_REQUEST, build_command, cli_command, install_agent, install_guard, planning_phases, result_schema,
+    EXECUTE_REQUEST, PLAN_MODES, PLAN_REQUEST, build_command, chat_mode, cli_command, install_agent, install_guard, planning_phases,
+    result_schema,
 )
 from adapters.antigravity.control import goal_record, publish_goal
 from adapters.antigravity.events import Events  # noqa: F401
 from adapters.antigravity.capabilities import effort_levels
 from adapters.antigravity.policy import effort, native_model, validate
+from execution.conversation import checkpoints
+from execution.providers.permissions import Broker
 from execution.prompts import PromptParts
 from storage import paths as runtime_paths
 from storage.errors import ContractError
 from hooks import orchestrator_guard
 from storage.files import now, safe_read_json
-from runs import trace
+from storage import trace
 
 # Host markers that describe the invoking agent, never this child.
 HOST_MARKERS = ("CODEX_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_AGENT")
@@ -83,6 +86,18 @@ class GoalTracker:
                      None if complete or not succeeded else "Antigravity ended the Goal turn without confirming the condition")
 
 
+def review_plan(broker, structured):
+    """The next phase after the Human reviewed the plan card: execute in the chosen mode or plan again."""
+    plan = structured.get("resultText") if isinstance(structured, dict) else None
+    if not isinstance(plan, str) or not plan.strip():
+        raise ContractError("result_invalid", "Antigravity returned no plan")
+    decision = broker.request({"tool": "plan", "category": "plan", "title": "Plan", "plan": plan})
+    if decision["decision"] == "keepPlanning":
+        return ("plan", None, decision.get("message") or "")
+    broker.set_mode(decision["decision"])
+    return ("execute", decision["decision"], None)
+
+
 def main():
     process = None
     state = {}
@@ -103,10 +118,14 @@ def main():
         levels = {}
         if effort(session.get("reasoningEffort")) and str(native_model(session.get("model")) or "").startswith("gemini-"):
             levels = effort_levels(session["agy"], runtime_home=state["runtimeBinding"].get("home"))
-        phases = planning_phases(state)
+        # The chat's plan mode: plan, show the plan card, then execute in the chosen mode or plan again (design 26.3).
+        chat_plan = chat_mode(state) == "plan" and planning_phases(state) == [None]
+        phases = [("plan", None, None)] if chat_plan else [(phase, None, None) for phase in planning_phases(state)]
+        broker = Broker(state, session, "antigravity", emit) if chat_plan else None
         session_id = session.get("sessionId")
-        for index, phase in enumerate(phases):
-            command, turns = cli_command({**session, "sessionId": session_id, "effortLevels": levels}, state, parts, phase)
+        for index, (phase, chosen, feedback) in enumerate(phases):
+            command, turns = cli_command({**session, "sessionId": session_id, "effortLevels": levels}, state, parts, phase,
+                                         mode=chosen, feedback=feedback)
             if len(turns) > 1:
                 goal = GoalTracker(session, state, turns)
             reference = trace.snapshot(state, "provider.delivery.requested", {"turns": turns},
@@ -150,6 +169,9 @@ def main():
                 goal.finish(events, succeeded=True)
             session_id = events.session
             process.stdout.close()
+            if chat_plan and phase == "plan":
+                phases.append(review_plan(broker, events.structured))
+                continue
             if phase == "plan" and not finish_planning(state, events.structured, execute_next=len(phases) > 1):
                 return 0
         return 0
@@ -173,6 +195,9 @@ def main():
                     process.wait()
             if process.stdout:
                 process.stdout.close()
+        if state.get("statePath"):
+            # The run's end state bounds what a later rewind restores (contract F14).
+            checkpoints.capture_after(state)
 
 
 if __name__ == "__main__":

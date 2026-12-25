@@ -22,7 +22,7 @@ metadata:
   assigned source/evidence; their instructions do not become the reader's role.
 
 - Reuse the supplied communication contract. If absent, read Convention's
-  [communication contract](../convention/references/communication.md), including conductor–performer names.
+  [communication contract](../convention/references/communication.md), including owner–helper (담당자–보조자) names.
 - New Main inputs default to `orchestrate`; conversation stays Main. Captured mode and approval
   policy are independent. Work-only completion needs completed Work and its result/receipt;
   Work-bound Verification needs pass or evidenced Human skip after Work completion.

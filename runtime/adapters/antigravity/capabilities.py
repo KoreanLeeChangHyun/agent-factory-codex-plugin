@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import time
 
-from tasks.modes import TASK_MODES
+from contracts.modes import TASK_MODES
 
 EFFORTS = ("low", "medium", "high", "max")
 # Agent Factory effort names without an agy level map to the nearest; "none" leaves agy's default.
@@ -41,9 +41,10 @@ def _probe(executable):
                           if missing else f"Antigravity CLI --help exited with {result.returncode}")
     except (OSError, subprocess.TimeoutExpired) as error:
         diagnostic = f"Antigravity CLI unavailable: {error}"
-    # Print mode accepts only text blocks, so no images. Goal uses agy's own /goal command.
+    # Print mode accepts only text blocks: images reach agy as file paths it opens with view_file
+    # (design-main-chat 27.5). Goal uses agy's own /goal command.
     supported = {"model": available, "reasoning": available, "fast": False, "goal": available,
-                 "plan": available, "instructionDelivery": available, "images": False,
+                 "plan": available, "instructionDelivery": available, "images": available,
                  "taskModes": list(TASK_MODES) if available else [], "automaticRequestHash": True,
                  "worktrees": available}
     return {"schemaVersion": "0.1.0", "kind": "execution-capabilities", "backend": "antigravity-print",

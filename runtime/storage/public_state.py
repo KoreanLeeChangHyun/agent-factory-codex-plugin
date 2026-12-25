@@ -14,6 +14,7 @@ def public_state(state: dict[str, Any]) -> dict[str, Any]:
         "decisionKind",
         "decisionScope",
         "decisionDetails",
+        "workOutcome",
         "pendingRpc",
         "pendingLessons",
         "lessonRecording",

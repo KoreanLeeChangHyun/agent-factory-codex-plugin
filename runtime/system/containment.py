@@ -154,6 +154,10 @@ def _systemd_command(command: Sequence[str]) -> subprocess.CompletedProcess[str]
         ) from error
 
 
+# Public name for hosts outside this package (scripts/exec.py re-exports it as its `_systemd_command` patch point).
+systemd_command = _systemd_command
+
+
 def systemd_environment_supported(environment: dict[str, str] | None = None) -> bool:
     values = os.environ if environment is None else environment
     return all(

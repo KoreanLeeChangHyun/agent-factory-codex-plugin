@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from typing import Iterator
 
-from runs import trace
+from storage import trace
 
 
 def create_run(
@@ -68,7 +68,8 @@ def create_run(
         runtime, session, execution_options, goal_action,
         bound=capability_bindings is not None, requested=response_contract)
     runtime.atomic_write_json(
-        response_schema, runtime.response_schema_document(str(result_path), receipt=structured_receipt))
+        response_schema, runtime.response_schema_document(
+            str(result_path), receipt=structured_receipt, work_outcome=role == "main"))
     if role in {"work", "verification"}:
         runtime.atomic_write_json(
             receipt_schema,
@@ -273,8 +274,9 @@ def create_session(runtime, args: argparse.Namespace, project_root: Path) -> dic
     codex = runtime.portable.native_executable(codex, provider)
     options = runtime.requested_execution(args)
     capabilities = runtime.adapters.adapter(provider).inspect_capabilities(codex, refresh=True, runtime_home=runtime.runtime_paths.resolve(project_root, create=True)["home"])
-    # Claude and Antigravity have no Fast tier; the option is a no-op there. Goal must be supported by every provider.
-    checked = (("goalMode", "goal"),) if provider in ("claude", "antigravity") else (("fast", "fast"), ("goalMode", "goal"))
+    # Antigravity has no Fast tier; the option is a no-op there. Claude's fast mode needs a recent CLI.
+    # Goal must be supported by every provider.
+    checked = (("goalMode", "goal"),) if provider == "antigravity" else (("fast", "fast"), ("goalMode", "goal"))
     for key, field in checked:
         if options.get(key) is True and not capabilities["submit"][field]:
             raise runtime.ContractError("native_unsupported", capabilities["diagnostic"] or f"Native {field} unsupported")
@@ -311,7 +313,28 @@ def create_session(runtime, args: argparse.Namespace, project_root: Path) -> dic
     return session
 
 
+def require_agent(runtime, project_root: Path, agent_id: str) -> Path:
+    """The agent's directory, or `agent_not_found` when the project's agent store exists without it.
+
+    Only a definite absence is reported: an unreadable path or a missing agent store keeps the caller's own error,
+    so a chat never treats a permission or layout failure as a deleted session (Human 2026-12-06, b74a0a48).
+    """
+    directory = runtime.agent_directory(project_root, agent_id)
+    try:
+        os.lstat(directory)
+    except FileNotFoundError:
+        try:
+            os.lstat(directory.parent)
+        except OSError:
+            return directory
+        raise runtime.ContractError("agent_not_found", f"agent was not found: {agent_id}") from None
+    except OSError:
+        pass
+    return directory
+
+
 def load_session(runtime, project_root: Path, agent_id: str) -> dict[str, Any]:
+    require_agent(runtime, project_root, agent_id)
     path = runtime.session_file(project_root, agent_id)
     session = runtime.safe_read_json(path)
     if session.get("agentId") != agent_id or session.get("projectRoot") != str(project_root):

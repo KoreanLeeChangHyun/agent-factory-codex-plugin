@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Factory Structure"
+  short_description: "Split directories by domain for parallel work."
+  default_prompt: "Use $structure to place this code in a domain directory and keep parallel write scopes disjoint."

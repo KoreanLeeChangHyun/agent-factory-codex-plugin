@@ -18,10 +18,13 @@
   maintained source and rendered views aligned.
 - Match language and detail to the reader. Follow the project's own layout and navigation
   conventions.
-- Keep borders consistent with the established theme. Do not highlight individual elements
-  by changing border color or thickness, or adding a colored accent to one edge.
-  Use typography, spacing or established surface treatments for emphasis; preserve
-  accessible keyboard focus indicators.
+- Keep borders consistent with the established theme. Unless the Human explicitly requests
+  it, do not highlight individual elements by changing border color or thickness, or adding
+  a colored accent to one edge. Use typography, spacing or established surface treatments
+  for emphasis; preserve accessible keyboard focus indicators.
+- Do not add help text (explanatory sentences, hints or captions under or beside controls).
+  Put the explanation in a `?` icon next to the control and show it as a help tip on hover;
+  make the tip reachable by keyboard focus too, and use the shared tip component.
 
 <a id="design-consistency"></a>
 
@@ -29,10 +32,12 @@
 
 - Before editing, inspect the accepted design, neighboring surfaces, shared components
   and theme tokens. Use them as the baseline, not an isolated screenshot or personal taste.
-- Reuse existing components and semantic theme tokens for colors, typography, spacing,
-  control sizes, borders, radii, icons and interaction states. Match equivalent controls
-  across tabs and screens; do not introduce local approximations or fixed colors that
-  bypass the active theme.
+- Every design MUST be consistent and match the whole product's theme.
+- Build designs as reusable components and reuse them. Reuse existing components and
+  semantic theme tokens for colors, typography, spacing, control sizes, borders, radii,
+  icons and interaction states; when no component fits, add one to the shared component
+  set instead of styling a single screen. Match equivalent controls across tabs and
+  screens; do not introduce local approximations or fixed colors that bypass the active theme.
 - Preserve the design in every supported theme, including light, dark and high-contrast
   variants where available. Include hover, focus, selected, disabled and error states.
 - A requested spacing or height adjustment does not authorize a new visual style.

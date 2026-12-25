@@ -2,7 +2,8 @@
 """Persistent test environments, real interactions, evidence and human review.
 
 Use catalog for machine-readable tool contracts; start binds a manifest for the
-entire session. Only setup installs dependencies; session tools never change expected results.
+entire session. Only setup, and a browser start that has no Playwright to use, installs
+dependencies; session tools never change expected results.
 """
 from __future__ import annotations
 
@@ -12,9 +13,11 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
+from system import cache_bytecode
+cache_bytecode()
 
 from execution.cli import JsonArgumentParser, add_project_argument  # noqa: E402
-from execution import test_harness, test_environment  # noqa: E402
+from execution.testing import harness as test_harness, environment as test_environment  # noqa: E402
 from storage.errors import ContractError  # noqa: E402
 from storage.files import emit, error_document  # noqa: E402
 
@@ -35,7 +38,8 @@ def build_parser():
             data = sub.add_mutually_exclusive_group(required=True)
             data.add_argument("--input", type=Path)
             data.add_argument("--input-json")
-    start = commands.add_parser("start", help="test.start: launch a dedicated environment with a frozen manifest")
+    start = commands.add_parser("start", help="test.start: launch a dedicated environment with a frozen manifest; "
+                                "a browser environment first installs missing test tools, as setup does")
     add_project_argument(start)
     source = start.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", type=Path, help="JSON manifest; see the catalog and testing-harness reference")
@@ -85,7 +89,11 @@ def main():
         if args.command == "start":
             if args.profile:
                 args.file = test_environment.profile_path(args, args.profile)
+            # The plugin decides the setup a start needs (K35); the caller only shows the result.
+            dependencies = test_environment.start_setup(args, json.loads(args.file.read_text(encoding="utf-8")))
             result = test_harness.start(args)
+            if dependencies:
+                result = {**result, "dependencies": dependencies}
         elif args.command == "status":
             result = test_harness.status(args)
         else:

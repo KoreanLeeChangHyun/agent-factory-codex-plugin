@@ -41,6 +41,8 @@
 - Inspect a loop with `loop.py status/reconcile --project-root PROJECT --work-agent WORK_AGENT_ID --loop-id RETURNED_LOOP_ID`;
   a standalone run with `exec.py status/result --project-root PROJECT --agent AGENT_ID --run-id RETURNED_RUN_ID`.
   Acceptance is not completion. Preserve inherited policy and role/model choices.
+- When a new loop takes over a failed loop's task, add `--retry-of FAILED_WORK_AGENT/FAILED_LOOP_ID` to `loop.py start`;
+  the chat then shows that failure as handed over instead of counting it. Name only your own failed loop.
 
 | Captured route | Command |
 |---|---|

@@ -29,6 +29,8 @@ One of: `--request-file` | `--message` | `--input-file`
 - `--agent-permissions AGENT_PERMISSIONS`: Captured Human-selected role permission overrides as JSON
 - `--agent-models AGENT_MODELS`: Captured Human-selected role model settings as JSON; a role may list candidates for Main to choose from
 - `--work-isolation {on,off}`: Captured Human-selected Work isolation toggle; on requires AI-chosen task Work Units for delegated Work
+- `--permission-mode {default,acceptEdits,plan,auto,bypassPermissions}`: Captured Human-selected Claude Code permission mode of the chat; managed child runs inherit their parent's
+- `--output-style OUTPUT_STYLE`: The chat's Claude Code output style (default, Explanatory, a custom style); managed child runs inherit their parent's
 - `--fast | --no-fast`
 - `--goal-mode | --no-goal-mode`
 - `--goal-objective GOAL_OBJECTIVE`: Native persisted nonempty objective; omitted on send preserves the existing objective
@@ -40,6 +42,7 @@ One of: `--request-file` | `--message` | `--input-file`
 - `--handoff-preparation-for HANDOFF_PREPARATION_FOR`: Main-owned read preparation for an opted-in experiment; grants no response or task-assignment authority
 - `--capability-binding-file CAPABILITY_BINDING_FILE`: strict Agent capability/authority/effects binding to preserve in this run
 - `--codex CODEX`
+- `--provider-move-reference PROVIDER_MOVE_REFERENCE`: Source of the Human decision (e.g. message:<id>) to move an idle Main conversation to --model's provider in this same send; the move is returned when the run is refused
 - `--sandbox {read-only,workspace-write,danger-full-access}`
 - `--execution-policy-file EXECUTION_POLICY_FILE`
 - `--approval-policy {never,on-request,untrusted,on-failure}`

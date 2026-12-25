@@ -10,7 +10,8 @@ from typing import Any
 
 def resolve_execution_policy(runtime, args: argparse.Namespace, project_root: Path, session: dict[str, Any] | None = None) -> dict[str, Any]:
     try:
-        from tasks import workspaces
+        # Task-layer services come from the runs host: execution (layer 4) may not import tasks (layer 7).
+        workspaces = runtime.task_workspaces
         workspace = workspaces.dispatch_binding(runtime, args, project_root)
         args.resolved_task_workspace = workspace
         if workspace:
@@ -75,7 +76,7 @@ def requested_execution(runtime, args: argparse.Namespace) -> dict[str, Any]:
     context_file = getattr(args, "document_context_file", None)
     context_json = getattr(args, "document_context_json", None)
     if context_file is not None or context_json is not None:
-        from execution.document_context import validate
+        from execution.context.documents import validate
         if context_file is not None and context_json is not None:
             raise ValueError('Choose one document context input')
         options["documentContext"] = validate(runtime.safe_read_json(context_file) if context_file is not None else json.loads(context_json))
@@ -93,7 +94,7 @@ def requested_execution(runtime, args: argparse.Namespace) -> dict[str, Any]:
         options["agentPermissions"] = roles
     models = getattr(args, "agent_models", None)
     if models is not None:
-        from tasks import model_candidates
+        model_candidates = runtime.task_model_candidates
         try:
             # Like role permissions, role model settings are Human authority captured by the Human-facing host.
             if os.environ.get(runtime.execution_policy.PARENT_STATE_ENV):
@@ -107,6 +108,19 @@ def requested_execution(runtime, args: argparse.Namespace) -> dict[str, Any]:
         if os.environ.get(runtime.execution_policy.PARENT_STATE_ENV):
             raise runtime.ContractError("work_isolation_invalid", "Work isolation must originate at the Human-facing host")
         options["workIsolation"] = isolation == "on"
+    permission_mode = getattr(args, "permission_mode", None)
+    locator = os.environ.get(runtime.execution_policy.PARENT_STATE_ENV)
+    if locator:
+        # A helper follows the permission mode its single chose (design-main-chat 26.6); it cannot choose another.
+        inherited = runtime.safe_read_json(Path(locator)).get("executionOptions", {}).get("permissionMode")
+        if permission_mode is not None and permission_mode != inherited:
+            raise runtime.ContractError("permission_mode_invalid", "A permission mode must originate at the Human-facing host")
+        permission_mode = inherited
+    if permission_mode is not None:
+        options["permissionMode"] = permission_mode
+    output_style = requested_output_style(runtime, args, locator)
+    if output_style is not None:
+        options["outputStyle"] = output_style
     objective = options.get("goalObjective")
     if objective is not None:
         if not isinstance(objective, str) or not objective.strip():
@@ -114,6 +128,40 @@ def requested_execution(runtime, args: argparse.Namespace) -> dict[str, Any]:
         if options.get("goalMode") is False:
             raise runtime.ContractError("goal_objective_invalid", "An objective cannot be combined with --no-goal-mode")
         options["goalMode"] = True
+    return options
+
+
+def requested_output_style(runtime, args: argparse.Namespace, locator: str | None) -> str | None:
+    """The chat's output style (design-main-chat 31.2); a helper runs in its single's style, like the permission mode."""
+    output_style = getattr(args, "output_style", None)
+    if output_style is not None:
+        from execution.context import output_styles
+        try:
+            output_style = output_styles.validate(output_style)
+        except ValueError as error:
+            raise runtime.ContractError("output_style_invalid", str(error)) from error
+    if not locator:
+        return output_style
+    inherited = runtime.safe_read_json(Path(locator)).get("executionOptions", {}).get("outputStyle")
+    if output_style is not None and output_style != inherited:
+        raise runtime.ContractError("output_style_invalid", "An output style must originate at the Human-facing host")
+    return inherited
+
+
+def main_defaults(runtime, options: dict[str, Any], project_root: Path, agent_id: str, role: str | None) -> dict[str, Any]:
+    """A Main send's defaults: the orchestrated route, and the project's Work isolation when the send names none (P11, K30).
+
+    The Human sets the isolation in the project's model settings (`settings.py`), for every send or for one agent;
+    a send that captured the toggle keeps it, and nothing is added while the settings hold no value.
+    """
+    if role != "main":
+        return options
+    options.setdefault("taskMode", "orchestrate")
+    runtime_root = runtime.runtime_paths.resolve(project_root)["runtimeRoot"]
+    if "workIsolation" not in options and runtime_root and not os.environ.get(runtime.execution_policy.PARENT_STATE_ENV):
+        value = runtime.task_model_settings.work_isolation(Path(runtime_root), agent_id)
+        if value is not None:
+            options["workIsolation"] = value
     return options
 
 

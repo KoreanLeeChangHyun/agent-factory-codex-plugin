@@ -1,26 +1,25 @@
-"""One worker: provider attempts, terminal state and lesson capture."""
+"""One provider attempt of a run; the worker loop and terminal state are in `runs/worker.py`."""
 from __future__ import annotations
 
-import argparse
 import contextlib
 import hashlib
 import json
 import os
 import queue
 import re
-import signal
 import stat
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any
-
 from adapters.plan_progress import first_line
-from execution.usage import context_observation
+from execution.usage import SessionCost, context_observation
 from execution.measurement import AttemptMeasurement, save as save_measurement
 from execution.handoff import observe_runtime
 from runs import trace
+# The worker loop and terminal state moved to runs/worker.py (refactoring unit 30); the old names stay importable here.
+from runs.worker import capture_lesson, mark_terminal, worker  # noqa: F401
 
 # A provider's usage or rate limit, however the CLI words it (2026-10-17: Codex "exceeded retry limit, last status: 429
 # Too Many Requests"; Claude "usage limit reached"). Such a stop is classified `quota` so the work moves to another
@@ -34,6 +33,18 @@ def cancel_requested(runtime, state_path: Path, cancel_event: threading.Event, r
     with contextlib.suppress(runtime.ContractError):
         return bool((reader.read() if reader is not None else runtime.safe_read_json(state_path)).get("cancelRequested"))
     return False
+
+
+def record_session_cost(runtime, path: Path, record) -> None:
+    """Keep the provider session's last reported cost on the session it belongs to, for its next run's share."""
+    if not record:
+        return
+
+    def save(value):
+        if value.get("sessionId") == record["sessionId"]:
+            value["providerCost"] = record
+    with contextlib.suppress(Exception):
+        runtime.update_json(path, path.parent / ".session-state.lock", save)
 
 
 def run_codex_attempt(
@@ -123,6 +134,20 @@ def run_codex_attempt(
         raise runtime.AttemptFailure("document_context_invalid", str(error), False) from error
     from execution import team_context
     prompt_parts = team_context.prepare(runtime, project_root, state, attempt, prompt_parts)
+    from execution import provider_migration
+    migration_guidance = provider_migration.guidance(session)
+    if migration_guidance:
+        prompt_parts = PromptParts(prompt_parts.fixed, prompt_parts.dynamic + migration_guidance)
+    if execution.get("taskMode", state.get("taskMode")) != "orchestrate":
+        # The composer's /Skill and @file input (design-main-chat 27), the same for every provider and for helpers.
+        from execution.context import input_references
+        prompt_parts = PromptParts(prompt_parts.fixed, prompt_parts.dynamic + input_references.context(
+            request, backend, project_root, working_directory))
+        if backend != "claude":
+            # The chat's output style for a provider without output styles (design-main-chat 31.2); Claude applies its own.
+            from execution.context import output_styles
+            prompt_parts = PromptParts(prompt_parts.fixed, prompt_parts.dynamic + output_styles.prompt_block(
+                execution.get("outputStyle"), project_root, working_directory))
     try:
         if "executionPolicy" not in session:
             raise ValueError("Legacy queued run lacks a verified permission snapshot; resubmit with current parent or explicit policy")
@@ -281,7 +306,12 @@ def run_codex_attempt(
     stream_started_ns = time.perf_counter_ns()
     first_event = True
     item_started_ns = {}
-    usage = runtime.UsageAccumulator()
+    # The session's last reported cost is the baseline of this run's share (design-main-chat 32.3).
+    cost_session_path = runtime.session_file(project_root, str(state["agentId"]))
+    cost_baseline = None
+    with contextlib.suppress(Exception):
+        cost_baseline = (runtime.safe_read_json(cost_session_path) or {}).get("providerCost")
+    usage = runtime.UsageAccumulator(SessionCost(cost_baseline, new_session=existing_session is None))
     try:
         runtime.update_json(state_path, state_path.parent / ".state.lock",
                     lambda value: runtime.record_attempt(value, attempt, usage.snapshot()))
@@ -412,6 +442,8 @@ def run_codex_attempt(
                 runtime.update_json(state_path, state_path.parent / ".state.lock",
                             lambda value: runtime.record_attempt(value, attempt, usage.snapshot()))
                 trace.record(state, "usage.observed", attempt=attempt, usage=usage.snapshot())
+                if event.get("type") == "provider.cost":
+                    record_session_cost(runtime, cost_session_path, usage.cost.record())
             context_usage = context_observation(event, provider=state.get("provider", "codex"),
                                                 observed_at=runtime.now(),
                                                 provider_version=state.get("providerVersion"))
@@ -419,8 +451,8 @@ def run_codex_attempt(
                 runtime.update_json(state_path, state_path.parent / ".state.lock",
                             lambda value: value.update({"contextUsage": {**(value.get("contextUsage") or {}), **context_usage}}))  # noqa: B023 - update_json calls the lambda before the next iteration
             if event.get("type") == "provider.rate_limits":
-                limits = {key: event[key] for key in ("fiveHourUsedPercent", "weeklyUsedPercent",
-                                                        "fiveHourResetsAt", "weeklyResetsAt")
+                runtime.adapters.usage(state.get("provider", "codex")).record(state.get("runtimeBinding", {}).get("home"), event)  # P11 account record
+                limits = {key: event[key] for key in ("fiveHourUsedPercent", "weeklyUsedPercent", "fiveHourResetsAt", "weeklyResetsAt")
                           if type(event.get(key)) in (int, float)}
                 if limits:
                     runtime.update_json(state_path, state_path.parent / ".state.lock",
@@ -452,12 +484,6 @@ def run_codex_attempt(
                     )
                 active_session = observed
                 started = True
-                heartbeat.update(
-                    status="running",
-                    attempt=attempt,
-                    codex_pid=process.pid,
-                    codex_identity=codex_identity,
-                )
                 runtime.update_json(
                     state_path,
                     state_path.parent / ".state.lock",
@@ -468,11 +494,28 @@ def run_codex_attempt(
                         }
                     ),
                 )
+                heartbeat.update(  # After the state write, so its publish shows `running` (unit E3)
+                    status="running",
+                    attempt=attempt,
+                    codex_pid=process.pid,
+                    codex_identity=codex_identity,
+                )
                 session_path = runtime.session_file(project_root, str(state["agentId"]))
                 saved = {key: session[key] for key in ("model", "reasoningEffort", "fast", "goalMode") if key in session}
                 saved.update(runtime.adapters.for_session(session).persisted_fields(session))
                 saved["sessionId"] = observed
-                runtime.update_json(session_path, session_path.parent / ".session-state.lock", lambda value: value.update(saved))  # noqa: B023 - update_json calls the lambda before the next iteration
+
+                def save_session(value, saved=saved, observed=observed, migrated=bool(migration_guidance)):
+                    if value.get("conversationId") != state.get("conversationId"):
+                        return
+                    value.update(saved)
+                    if migrated and value.get("pendingMigration"):
+                        # The new provider session received the recorded conversation; later turns continue it.
+                        value.setdefault("providerHistory", []).append({"migrationId": value["pendingMigration"]["migrationId"],
+                                                                        "toProvider": value["pendingMigration"]["toProvider"],
+                                                                        "toSessionId": observed, "startedAt": runtime.now()})
+                        value.pop("pendingMigration")
+                runtime.update_json(session_path, session_path.parent / ".session-state.lock", save_session)
             publication_status = runtime.result_publication_failure(event, state["resultPath"])
             if publication_status is not None:
                 publication_failed = publication_status
@@ -528,7 +571,8 @@ def run_codex_attempt(
     try:
         runtime.publish_terminal_result(terminal, state)
         runtime.update_json(Path(state["statePath"]), Path(state["statePath"]).parent / ".state.lock",
-                    lambda value: value.update({"decisionKind": terminal.get("decisionKind"), "decisionScope": terminal.get("decisionScope")}))
+                    lambda value: value.update({"decisionKind": terminal.get("decisionKind"), "decisionScope": terminal.get("decisionScope"),
+                                                **({"workOutcome": outcome} if (outcome := runtime.work_outcome(terminal)) else {})}))
     except runtime.ContractError as error:
         raise runtime.AttemptFailure(error.code, error.message, True) from error
     except OSError as error:
@@ -572,255 +616,3 @@ def run_codex_attempt(
     trace.record(state, "result.validated", attempt=attempt, status=terminal["status"],
                  result=trace.artifact(state["resultPath"]), validation="runtime-contract-only")
     return str(terminal["status"]), active_session
-
-
-def capture_lesson(runtime, project_root, state, event, attempt):
-    try:
-        result = runtime.lesson_capture.observe(project_root, state, event, attempt)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        result = {"saved": False, "error": type(error).__name__}
-        pending = runtime.lesson_capture.audit(state)
-        if pending:
-            result["pending"] = pending[0]
-    if result is not None and not result.get("saved"):
-        state_path = Path(state["statePath"])
-        runtime.update_json(state_path, state_path.parent / ".state.lock",
-                    lambda value: value.setdefault("lessonRecording", []).append(result))
-    return result
-
-
-def mark_terminal(
-    runtime,
-    state_path: Path,
-    status: str,
-    error: dict[str, str] | None = None,
-    *,
-    attempt: int | None = None,
-    start_disposition: str | None = None,
-    active_only: bool = False,
-) -> bool:
-    """Write a terminal status; with active_only, a run that already ended keeps its own."""
-    handoff_refusal = None
-    def change(value: dict[str, Any]) -> None:
-        nonlocal handoff_refusal
-        handoff_refusal = None
-        if active_only and value.get("status") not in runtime.ACTIVE_STATES:
-            raise runtime.ContractError("run_terminal", "run is already terminal")
-        # Serialize stop versus completion/failure under the same lock as the cancel command.
-        cancelled = value.get("cancelRequested") and value.get("status") in runtime.ACTIVE_STATES
-        value.update(
-            {
-                "status": "cancelled" if cancelled else status,
-                "codexPid": None,
-                "codexIdentity": None,
-                "finishedAt": runtime.now(),
-                "unread": True,
-                "error": None if cancelled else error,
-            }
-        )
-        if attempt is not None:
-            value["attempt"] = attempt
-        if start_disposition is not None:
-            value["startDisposition"] = start_disposition
-        if value.get("handoffBinding"):
-            from execution.handoff import finish_run
-            try:
-                finish_run(runtime, runtime.resolve_project_root(Path(value["runtimeBinding"]["projectRoot"])), value)
-            except runtime.ContractError as refusal:
-                # A former response owner's result must not touch the handoff, but the run itself still ends;
-                # aborting here would leave it active forever with its result already saved.
-                handoff_refusal = {"code": refusal.code, "message": refusal.message}
-
-    try:
-        terminal_state = runtime.update_json(state_path, state_path.parent / ".state.lock", change)
-    except runtime.ContractError as error:
-        if not active_only or error.code != "run_terminal":
-            raise
-        return False
-    # Journal only a committed transition, using the cancellation-resolved state.
-    trace.checkpoint(terminal_state, "run.final_state")
-    if handoff_refusal:
-        trace.record(terminal_state, "handoff.finish_refused", **handoff_refusal)
-    trace.record(terminal_state, "run.terminal", status=terminal_state["status"], error=terminal_state.get("error"),
-                 result=trace.artifact(terminal_state.get("resultPath")), receipt=trace.artifact(terminal_state.get("receiptPath")),
-                 stderr=trace.artifact(state_path.parent / "stderr.log"))
-    if status == "completed":
-        try:
-            from execution.handoff import schedule_standby
-            value = runtime.safe_read_json(state_path)
-            schedule_standby(runtime, runtime.resolve_project_root(Path(value["runtimeBinding"]["projectRoot"])), value)
-        except Exception:  # Preparation is optional; the published terminal result stands.
-            pass
-    return True
-
-
-def worker(runtime, args: argparse.Namespace) -> int:
-    project_root = runtime.resolve_project_root(args.project_root)
-    state_path = runtime.state_file(project_root, args.agent, args.run_id)
-    state = runtime.find_run(project_root, args.agent, args.run_id)
-    worker_identity = runtime.process_identity(os.getpid())
-    runtime.update_json(
-        state_path,
-        state_path.parent / ".state.lock",
-        lambda value: value.update(
-            {"workerPid": os.getpid(), "workerIdentity": worker_identity}
-        ),
-    )
-    session = runtime.load_session(project_root, args.agent)
-    heartbeat = runtime.Heartbeat(
-        Path(state["heartbeatPath"]), state_path, float(session["heartbeatInterval"])
-    )
-    cancel_event = threading.Event()
-
-    def request_cancel(_signum: int, _frame: object) -> None:
-        cancel_event.set()
-
-    signal.signal(signal.SIGTERM, request_cancel)
-    signal.signal(signal.SIGINT, request_cancel)
-    heartbeat.start()
-    # Relays what the agent wrote to its outbox while it runs; providers sandbox every other path.
-    from execution import team_context
-    relay = team_context.Relay(runtime, project_root, state)
-    relay.start()
-    lock_path = runtime.agent_directory(project_root, args.agent) / ".session.lock"
-    try:
-        with runtime.file_lock(lock_path):
-            state = runtime.safe_read_json(state_path)
-            if state.get("status") in runtime.TERMINAL_STATES:
-                return 0
-            if state.get("cancelRequested") is True:
-                runtime.mark_terminal(state_path, "cancelled")
-                heartbeat.update(status="cancelled", attempt=0, codex_pid=None)
-                return 1
-            if state.get("role") != "main":
-                from conductor import domains
-                try:
-                    domains.ensure_active(Path(runtime.runtime_paths.resolve(project_root)["runtimeRoot"]), args.agent)
-                except (runtime.ContractError, OSError, ValueError) as error:
-                    runtime.mark_terminal(state_path, "failed", {"code": getattr(error, "code", "domain_store_unreadable"), "message": str(error)})
-                    return 1
-            max_attempts = int(state["maxAttempts"])
-            while int(state.get("attempt", 0)) < max_attempts:
-                attempt = int(state.get("attempt", 0)) + 1
-                attempt_started_ns = time.perf_counter_ns()
-                try:
-                    attempt_state = runtime.safe_read_json(state_path)
-                    trace.record(attempt_state, "attempt.started", attempt=attempt)
-                    terminal_status, _session_id = runtime.run_codex_attempt(
-                        project_root=project_root,
-                        session=runtime.load_session(project_root, args.agent),
-                        state=attempt_state,
-                        attempt=attempt,
-                        heartbeat=heartbeat,
-                        cancel_event=cancel_event,
-                        expected_agent_id=args.agent,
-                        expected_run_id=args.run_id,
-                    )
-                    trace.record(attempt_state, "attempt.finished", attempt=attempt, status=terminal_status,
-                                 durationMs=(time.perf_counter_ns() - attempt_started_ns) / 1_000_000)
-                    # Deliver the turn's last messages before anyone observes the run as finished.
-                    relay.flush()
-                    runtime.mark_terminal(state_path, terminal_status,
-                                          runtime.safe_read_json(state_path).get("error") if terminal_status == "failed" else None)
-                    terminal_status = runtime.safe_read_json(state_path)["status"]
-                    heartbeat.update(
-                        status=terminal_status, attempt=attempt, codex_pid=None
-                    )
-                    return 1 if terminal_status in {"failed", "cancelled"} else 0
-                except runtime.AttemptFailure as failure:
-                    if runtime.cancel_requested(state_path, cancel_event):
-                        failure = runtime.AttemptFailure("cancelled", "run was cancelled", failure.started, failure.launched)
-                    trace.exception(state, "attempt.failed", failure, attempt=attempt, code=failure.code,
-                                    started=failure.started, launched=failure.launched,
-                                    durationMs=(time.perf_counter_ns() - attempt_started_ns) / 1_000_000)
-                    if failure.code != "cancelled":
-                        runtime.capture_lesson(project_root, state, {"type": "runtime.failure", "code": failure.code}, attempt)
-                    disposition = (
-                        "started"
-                        if failure.started
-                        else "launching"
-                        if failure.launched
-                        else "not-started"
-                    )
-                    if failure.code == "cancelled":
-                        runtime.mark_terminal(
-                            state_path,
-                            "cancelled",
-                            attempt=attempt,
-                            start_disposition=disposition,
-                        )
-                        heartbeat.update(status="cancelled", attempt=attempt, codex_pid=None)
-                        return 1
-                    if failure.started or failure.launched or attempt >= max_attempts or failure.code in {"execution_preflight_failed", "execution_policy_mismatch"}:
-                        runtime.mark_terminal(
-                            state_path,
-                            "failed",
-                            {"code": failure.code, "message": failure.message},
-                            attempt=attempt,
-                            start_disposition=disposition,
-                        )
-                        heartbeat.update(
-                            status="failed", attempt=attempt, codex_pid=None
-                        )
-                        return 1
-                    state = runtime.update_json(
-                        state_path,
-                        state_path.parent / ".state.lock",
-                        lambda value: value.update(
-                            {
-                                "attempt": attempt,  # noqa: B023 - update_json calls the lambda before the next iteration
-                                "codexPid": None,
-                                "codexIdentity": None,
-                                "status": "queued",
-                                "startDisposition": disposition,  # noqa: B023 - update_json calls the lambda before the next iteration
-                            }
-                        ),
-                    )
-                    heartbeat.update(status="queued", attempt=attempt, codex_pid=None)
-                    trace.record(state, "attempt.retry_scheduled", attempt=attempt, nextAttempt=attempt + 1,
-                                 reason=failure.code)
-            failure = runtime.AttemptFailure(
-                "attempts_exhausted", "no execution attempt remained", False
-            )
-            runtime.mark_terminal(
-                state_path,
-                "failed",
-                {"code": failure.code, "message": failure.message},
-            )
-            heartbeat.update(
-                status="failed", attempt=int(state.get("attempt", 0)), codex_pid=None
-            )
-            return 1
-    except runtime.ContractError as error:
-        trace.exception(state, "worker.failed", error)
-        with contextlib.suppress(Exception):
-            runtime.mark_terminal(
-                state_path, "failed", {"code": error.code, "message": error.message}
-            )
-        heartbeat.update(status="failed", attempt=0, codex_pid=None)
-        return 1
-    except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
-        trace.exception(state, "worker.failed", error)
-        with contextlib.suppress(Exception):
-            runtime.mark_terminal(
-                state_path,
-                "failed",
-                {"code": "worker_failure", "message": str(error)},
-            )
-        heartbeat.update(status="failed", attempt=0, codex_pid=None)
-        return 1
-    finally:
-        # The final relay delivers what the agent wrote just before its turn ended.
-        with contextlib.suppress(Exception):
-            relay.stop()
-        # The run's outcome is stored; now record what earlier runs could not write. Best effort:
-        # it never changes this run's status and whatever fails stays pending.
-        with contextlib.suppress(Exception):
-            runtime.lesson_capture.replay(project_root, state)
-            runtime.lesson_capture.apply_pending(project_root, state)
-            runtime.update_json(state_path, state_path.parent / ".state.lock",
-                                lambda value: value.update(pendingLessons=len(runtime.lesson_capture.audit(state))))
-        # Queue the run's observed facts for a lesson writer that Main assigns; never written by Main.
-        with contextlib.suppress(Exception):
-            runtime.lesson_capture.collect(state)
-        heartbeat.close()

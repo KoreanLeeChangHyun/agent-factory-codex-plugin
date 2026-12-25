@@ -12,8 +12,9 @@ def executable(args, session=None):
 
 def session_fields(executable, capabilities=None):
     # Older CLIs reject --thinking-display; record support so the launch adds it only when accepted.
-    supported = bool(((capabilities or {}).get("submit") or {}).get("thinkingDisplay"))
-    return {"provider": "claude", "claude": executable, "backend": "claude-print", "thinkingDisplay": supported}
+    submit = (capabilities or {}).get("submit") or {}
+    return {"provider": "claude", "claude": executable, "backend": "claude-print", "thinkingDisplay": bool(submit.get("thinkingDisplay")),
+            "hookEvents": bool(submit.get("hookEvents"))}
 
 
 def validate_execution(session, goal_action=None):
@@ -44,7 +45,10 @@ def discover_policy(args, working_root, *, sandbox=None, approval=None):
 
 
 def prepare(session, state, request):
+    from execution.conversation import checkpoints
     from execution.goals import prepare_command_goal
+    # Claude Code's own checkpoints miss shell-command changes, so every run gets a snapshot too (F14).
+    checkpoints.capture(state, session)
     validate({**session, **state.get("executionOptions", {}), "goalAction": state.get("goalAction")})
     prepare_command_goal(session, state, request, backend="claude-print")
 
@@ -74,3 +78,13 @@ def goal_command(runtime, args, root, session):
 
 def persisted_fields(session):
     return {key: session[key] for key in ("provider", "backend", "claude", "codex") if key in session}
+
+
+# How this provider compacts a conversation (design-main-chat 28.1); exec.py capabilities reports it.
+COMPACTION = {"mode": "in-place", "instructions": True, "summary": True, "auto": True, "window": True}
+
+
+def compact_conversation(session, instructions=None):
+    """Compact the session's conversation in place with Claude Code's `/compact [instructions]`."""
+    from .control import compact_conversation as compact
+    return compact(session, instructions)

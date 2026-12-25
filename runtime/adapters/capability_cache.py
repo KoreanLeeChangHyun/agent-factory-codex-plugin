@@ -2,7 +2,7 @@
 import time
 
 from storage import paths
-from tasks.modes import TASK_MODES
+from contracts.modes import TASK_MODES
 
 
 def cached_capabilities(executable, *, provider, identify, probe, ttl, refresh=False, runtime_home=None):
@@ -17,7 +17,10 @@ def cached_capabilities(executable, *, provider, identify, probe, ttl, refresh=F
             cached = paths.read(file)
             capabilities = cached.get("capabilities") if isinstance(cached, dict) else None
             flags = capabilities.get("submit") if isinstance(capabilities, dict) else None
-            expected = {"model": True, "reasoning": True, "fast": False, "goal": True, "plan": True,
+            # Claude's Fast depends on its CLI version (fast mode in print mode from 2.1.205); other print
+            # providers have no Fast tier.
+            expected = {"model": True, "reasoning": True, "goal": True, "plan": True,
+                        **({} if provider == "claude" else {"fast": False}),
                         "instructionDelivery": True, "images": provider == "claude", "worktrees": True,
                         "automaticRequestHash": True}
             if (isinstance(cached, dict) and cached.get("identity") == identity
@@ -30,6 +33,7 @@ def cached_capabilities(executable, *, provider, identify, probe, ttl, refresh=F
                     and isinstance(flags, dict) and capabilities.get("send") == flags
                     and all(fields.get(key) is value for fields in (flags, capabilities["send"])
                             for key, value in expected.items())
+                    and isinstance(flags.get("fast"), bool)
                     and flags.get("taskModes") == list(TASK_MODES)):
                 return capabilities
         except (OSError, ValueError, TypeError, KeyError, OverflowError):

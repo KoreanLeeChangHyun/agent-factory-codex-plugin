@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from execution import policy as execution_policy
-from tasks.modes import TASK_MODES, WORK_PROFILES
+from contracts.modes import TASK_MODES, WORK_PROFILES
 from storage.errors import ContractError
 
 ACTORS = ("main", "human")
@@ -17,6 +18,45 @@ HUMAN_APPROVAL_POLICIES = ("required", "bypass")
 class JsonArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         raise ContractError("invalid_arguments", message)
+
+
+class _SkippedParser:
+    """Stands for a command parser this parse does not need: every call on it does nothing and returns it."""
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: self
+
+
+class CommandParsers(argparse._SubParsersAction):
+    """Command sub-parsers that build only the parser of `only` when it is given (performance O).
+
+    Every CLI call starts a new process and parses one command, so building the parsers of all the others (hundreds of
+    arguments, each formatting its help) only costs time. `built` tells whether `only` was among the commands; when it
+    was not, `parse_command` builds every parser so the answer (unknown command, help) is the one the full parser gives.
+    """
+
+    def __init__(self, *args, only: str | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.only, self.built = only, False
+
+    def add_parser(self, name, **kwargs):
+        if self.only is not None and name != self.only:
+            return _SkippedParser()
+        self.built = self.built or name == self.only
+        return super().add_parser(name, **kwargs)
+
+
+def parse_command(build: Callable[[str | None], argparse.ArgumentParser], argv: Sequence[str] | None) -> argparse.Namespace:
+    """Parse `argv` (argparse's own default when None) with `build(only)`, a parser whose commands are `CommandParsers`.
+
+    Only the parser of the command named first is built; when there is none, or it is not a command, every parser is.
+    """
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and not arguments[0].startswith("-"):
+        parser = build(arguments[0])
+        if any(isinstance(action, CommandParsers) and action.built for action in parser._actions):
+            return parser.parse_args(arguments)
+    return build(None).parse_args(arguments)
 
 
 def add_project_argument(parser: argparse.ArgumentParser) -> None:
@@ -60,6 +100,9 @@ def add_request_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--agent-permissions", help="Captured Human-selected role permission overrides as JSON")
     parser.add_argument("--agent-models", help="Captured Human-selected role model settings as JSON; a role may list candidates for Main to choose from")
     parser.add_argument("--work-isolation", choices=("on", "off"), help="Captured Human-selected Work isolation toggle; on requires AI-chosen task Work Units for delegated Work")
+    parser.add_argument("--permission-mode", choices=("default", "acceptEdits", "plan", "auto", "bypassPermissions"),
+                        help="Captured Human-selected Claude Code permission mode of the chat; managed child runs inherit their parent's")
+    parser.add_argument("--output-style", help="The chat's Claude Code output style (default, Explanatory, a custom style); managed child runs inherit their parent's")
     parser.add_argument("--fast", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--goal-mode", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--goal-objective", help="Native persisted nonempty objective; omitted on send preserves the existing objective")
@@ -86,8 +129,13 @@ def add_request_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    return parse_command(build_parser, argv)
+
+
+def build_parser(only: str | None = None) -> JsonArgumentParser:
+    """The exec.py parser; with `only`, the other commands' parsers are not built."""
     parser = JsonArgumentParser(prog="exec.py")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True, action=CommandParsers, only=only)
 
     for name in ("init", "location", "projects", "rebind", "map-path"):
         location_parser = commands.add_parser(name)
@@ -99,8 +147,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     docs_git_parser = commands.add_parser("docs-git", help="Report or prepare Git handling of the managed docs/ tree")
     add_project_argument(docs_git_parser)
-    docs_git_parser.add_argument("docs_git_action", choices=("status", "apply", "unignore"),
-                                 help="unignore removes the reported project rule that ignores docs/ in project mode")
+    docs_git_parser.add_argument("docs_git_action", choices=("status", "apply", "unignore", "init", "untrack"),
+                                 help="unignore removes the reported project rule that ignores docs/ in project mode; "
+                                      "init creates the project repository when none exists; untrack removes the "
+                                      "reported tracked-but-ignored docs files from the index, keeping them on disk")
     docs_git_parser.add_argument("--mode", choices=("project", "separate", "local"),
                                  help="apply: docs in the project repository, its own repository, or local only")
 
@@ -142,6 +192,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     add_request_arguments(send_parser)
     send_parser.add_argument("--agent", required=True)
     send_parser.add_argument("--codex")
+    send_parser.add_argument("--provider-move-reference",
+                             help="Source of the Human decision (e.g. message:<id>) to move an idle Main conversation to --model's "
+                                  "provider in this same send; the move is returned when the run is refused")
     execution_policy.add_policy_arguments(send_parser)
 
     for name in ("status", "result", "cancel"):
@@ -149,8 +202,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         add_project_argument(command_parser)
         command_parser.add_argument("--agent", required=True)
         if name == "status":
-            identity = command_parser.add_mutually_exclusive_group(required=True)
-            identity.add_argument("--run-id")
+            # Without either, the agent's run lifecycle and allowed actions (kind agent-status, unit P9).
+            identity = command_parser.add_mutually_exclusive_group()
+            identity.add_argument("--run-id", help="Omit it and --dispatch-id to report the agent's active run, open decision, "
+                                                   "Goal wait and allowed actions (kind agent-status)")
             identity.add_argument("--dispatch-id")
             command_parser.add_argument("--document", choices=("state", "request", "result", "receipt", "capability", "loop", "trace", "trace-error", "events", "provider-events"),
                                         help="Read a document as lossless Unicode text pages (default page: 4000 characters)")
@@ -179,6 +234,38 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     handoff_parser.add_argument("--input", type=Path)
     add_read_page_arguments(handoff_parser)
 
+    migrate_parser = commands.add_parser("migrate", help="Move an idle Main conversation to a model on another provider; the next send starts the new provider session with the recorded conversation")
+    add_project_argument(migrate_parser)
+    migrate_parser.add_argument("--agent", required=True)
+    migrate_parser.add_argument("--to-model", required=True, help="Model on the target provider")
+    migrate_parser.add_argument("--reasoning-effort", help="Reasoning effort for the new provider session")
+    migrate_parser.add_argument("--authorization-reference", required=True, help="Source of the Human decision, e.g. message:<id>")
+
+    permission_parser = commands.add_parser("permission", help="Record the Human's answer to a run's open permission request")
+    add_project_argument(permission_parser)
+    permission_parser.add_argument("--agent", required=True)
+    permission_parser.add_argument("--run-id", required=True)
+    permission_parser.add_argument("--request-id", required=True)
+    permission_parser.add_argument("--decision", required=True,
+                                   choices=("allow", "deny", "always", "acceptEdits", "default", "keepPlanning", "answer", "decline"))
+    permission_parser.add_argument("--message", help="Reason for a denial or the plan change the Human asks for")
+    permission_parser.add_argument("--answers", help="JSON object of a question request's answers: question id to a list of answers")
+
+    changes_parser = commands.add_parser("changes", help="Files one run changed, from its checkpoints, or one file's content before or after the run")
+    add_project_argument(changes_parser)
+    changes_parser.add_argument("--agent", required=True)
+    changes_parser.add_argument("--run-id", required=True)
+    changes_parser.add_argument("--path", help="Repository path of one changed file; with --side returns its content")
+    changes_parser.add_argument("--side", choices=("before", "after"), help="The file's content before the run or after it (now, while it runs)")
+    changes_parser.add_argument("--hunks", action="store_true", help="With --path: the run's change to that file as hunks")
+    changes_parser.add_argument("--review", choices=("accept", "revert"),
+                                help="With --path: the Human keeps the run's change to that file (or --hunk) or takes it back; "
+                                     "a revert that overlaps a later change writes nothing and returns the conflict")
+    changes_parser.add_argument("--hunk", type=int, help="With --review: the index of one hunk from --hunks")
+
+    from execution.providers import extensions as provider_extensions
+    provider_extensions.add_parser(commands, add_project_argument)
+
     goal_parser = commands.add_parser("goal")
     add_project_argument(goal_parser)
     goal_parser.add_argument("--agent", required=True)
@@ -187,7 +274,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     worktree_parser = commands.add_parser("worktree", help="Manage a conversation's isolated Git worktree")
     add_project_argument(worktree_parser)
     worktree_parser.add_argument("--agent", required=True)
-    worktree_parser.add_argument("action", choices=("status", "create", "merge", "repositories"))
+    worktree_parser.add_argument("action", choices=("status", "create", "merge", "repositories", "branch", "merge-preview"))
     worktree_parser.add_argument("--changes", choices=("reject", "keep", "copy"), default="reject")
     worktree_parser.add_argument("--path", type=Path)
     worktree_parser.add_argument("--repository", type=Path)
@@ -205,6 +292,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     list_parser = commands.add_parser("list")
     add_project_argument(list_parser)
     add_read_page_arguments(list_parser)
+    list_parser.add_argument("--known-revision", help="The list revision the caller holds; when it is still current "
+                             "only an agent-list-unchanged answer is printed")
+    list_parser.add_argument("--part", action="store_true", help="Print only the records of the --agent sessions, with "
+                             "the whole list's revision and watch (agent-list-part); unchanged when none is named and "
+                             "--known-revision is current")
+    list_parser.add_argument("--agent", action="append", dest="part_agents", default=None,
+                             help="With --part, an agent whose session record to print; repeatable")
 
     reset_parser = commands.add_parser(
         "reset-conversation",
@@ -212,6 +306,27 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     add_project_argument(reset_parser)
     reset_parser.add_argument("--agent", required=True)
+
+    compact_parser = commands.add_parser(
+        "compact-conversation",
+        help="Compact an idle Agent's provider conversation in place; it keeps its session and the gist of the conversation",
+    )
+    add_project_argument(compact_parser)
+    compact_parser.add_argument("--agent", required=True)
+    compact_parser.add_argument("--instructions", help="Optional summary focus, as `/compact [instructions]` (providers that take it)")
+
+    side_parser = commands.add_parser("side-question", help="Answer a side question (/btw) or a one-line recap (/recap) from the conversation "
+                                      "so far, without tools and without adding to the conversation; works while a run is active")
+    add_project_argument(side_parser)
+    side_parser.add_argument("--agent", required=True)
+    side_parser.add_argument("--question", help="The side question; omitted with --recap")
+    side_parser.add_argument("--recap", action="store_true", help="A one-line summary of the session (at most 400 characters)")
+
+    usage_parser = commands.add_parser("conversation-usage", help="One conversation's reported tokens and cost by answer, "
+                                       "by helper and in total, as `/cost` shows them (design-main-chat 32.4)")
+    add_project_argument(usage_parser)
+    usage_parser.add_argument("--agent", required=True)
+    usage_parser.add_argument("--conversation", help="Another conversation of the agent; default its current one")
 
     delete_parser = commands.add_parser("delete-task", help="Physically delete one ended task's private runtime history")
     add_project_argument(delete_parser)
@@ -256,7 +371,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     bootstrap_parser.add_argument("--release-fd", required=True, type=int)
     bootstrap_parser.add_argument("target", nargs=argparse.REMAINDER)
 
-    return parser.parse_args(argv)
+    return parser
 
 
 def validate_submit_options(args: argparse.Namespace) -> None:

@@ -122,8 +122,7 @@ def receipt_schema_document(
     capability_outcomes = None
     if capability_bindings is not None:
         outcome_items = []
-        for binding in capability_bindings["bindings"]:
-            outcome_items.append({
+        outcome_items.extend({
                 "type": "object",
                 "properties": {
                     "requestHash": {"const": request_hash},
@@ -135,7 +134,7 @@ def receipt_schema_document(
                 },
                 "required": ["requestHash", "runId", "capabilityId", "authority", "exactTarget", "outcome"],
                 "additionalProperties": False,
-            })
+            } for binding in capability_bindings["bindings"])
         capability_outcomes = {
             "type": "array", "prefixItems": outcome_items,
             "minItems": len(outcome_items), "maxItems": len(outcome_items),

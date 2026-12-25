@@ -18,6 +18,7 @@ from typing import Any, Callable, IO, Iterator
 from system import portable
 from system.containment import now
 from storage.errors import ContractError
+from storage import screen_changes
 from contracts.capabilities import safe_read_caller_file
 
 SCHEMA_VERSION = "0.1.0"
@@ -98,7 +99,12 @@ def reject_symlink(path: Path) -> None:
         raise ContractError("runtime_path_unsafe", "runtime file must not be a symlink")
 
 
-def atomic_write(path: Path, content: bytes) -> None:
+def atomic_write(path: Path, content: bytes, *, durable: bool = True) -> None:
+    """Replace `path` through a temporary file and a rename: a reader sees the old or the new content, never a part.
+
+    `durable=False` skips the `fsync` before the rename, for derived files that are rebuilt when found unreadable (the
+    screen snapshots, performance D1): the writer no longer waits for the disk on every rewrite, while readers still see
+    whole documents. Records the runtime cannot derive again keep the default."""
     ensure_directory(path.parent, find_project_anchor(path))
     reject_symlink(path)
     temporary = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
@@ -110,7 +116,8 @@ def atomic_write(path: Path, content: bytes) -> None:
         with os.fdopen(descriptor, "wb", closefd=False) as stream:
             stream.write(content)
             stream.flush()
-            os.fsync(stream.fileno())
+            if durable:
+                os.fsync(stream.fileno())
         os.close(descriptor)
         descriptor = -1
         portable.replace(temporary, path)
@@ -125,11 +132,14 @@ def find_project_anchor(path: Path) -> Path:
     return runtime_paths.anchor(path)
 
 
-def atomic_write_json(path: Path, value: dict[str, Any]) -> None:
+def atomic_write_json(path: Path, value: dict[str, Any], *, durable: bool = True) -> None:
     atomic_write(
         path,
         (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode(),
+        durable=durable,
     )
+    # A session, run or loop state change leaves a screen change mark; the entry point publishes it.
+    screen_changes.note(path)
 
 
 def safe_read_bytes(path: Path, limit: int | None) -> bytes:

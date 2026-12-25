@@ -11,8 +11,9 @@ from storage.errors import ContractError
 def managed_test_tools(home=None) -> tuple[Path, Path]:
     """The recommended Playwright package and browser folder under the Agent Factory home (Providers installs them)."""
     from storage.paths import home_path
-    root = home_path(home) / "tools"
-    return root / "testing" / "node_modules" / "playwright", root / "browsers"
+    from system import tools
+    places = tools.testing_paths(tools.root(home_path(home)))
+    return places["playwright"], places["browsers"]
 
 
 def browser_environment(environment: dict, home=None) -> dict:

@@ -29,6 +29,12 @@
   under the dispatch/session locks and rejects active runs, unresolved latest decisions,
   linked active child Agents, or an active/uncertain Goal. Child acceptance binds the
   parent Agent/run and refuses a parent conversation boundary that changed in flight.
+- `exec.py compact-conversation --agent <agent-id>` compacts an idle Agent's provider
+  conversation in place under the dispatch lock: it keeps the session ID and the gist of
+  the conversation, so the next send continues from the compacted conversation. Codex
+  compacts the current thread, Claude runs `/compact` on the resumed session; it reports
+  `busy` for an active run, `unsupported` for Antigravity and `no-conversation` before
+  the first turn, with before/after token counts when the provider reports them.
 - Follow [Native Fast and Goal](native-fast-goal.md) for native objective controls and recovery.
 
 <a id="run-files-and-retries"></a>

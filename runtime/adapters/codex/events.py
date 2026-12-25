@@ -7,6 +7,7 @@ from pathlib import Path
 
 from execution.streaming import JsonStringField
 from adapters.codex.capabilities import NativeError
+from adapters import hook_runs
 from adapters.plan_progress import plan_progress
 
 # app-server item types -> runtime item types shared with the Claude adapter and the extension.
@@ -90,6 +91,7 @@ class NotificationHandlers:
         "item/agentMessage/delta": "on_agent_message_delta",
         "turn/completed": "on_turn_completed",
         "turn/plan/updated": "on_plan_updated",
+        "hook/completed": "on_hook_completed",
         "error": "on_error",
     }
 
@@ -164,6 +166,8 @@ class NotificationHandlers:
             if item.get("phase") == "commentary":
                 emit({"type": "native.commentary", "text": commentary_text(item)})
         else:
+            if getattr(self, "approvals", None) is not None:
+                self.approvals.observe(item)
             emit(item_event(method, item))
         return False
 
@@ -173,6 +177,14 @@ class NotificationHandlers:
             progress = plan_progress(params.get("plan"))
             if progress:
                 emit(progress)
+        return False
+
+    def on_hook_completed(self, method, params):
+        # A hook that blocked, failed or printed something becomes a chat activity row (design-main-chat 30.1).
+        if params.get("turnId") in (None, self.turn_id):
+            run = hook_runs.codex(params)
+            if run:
+                emit(run)
         return False
 
     def on_agent_message_delta(self, method, params):
@@ -193,6 +205,9 @@ class NotificationHandlers:
         emit({"type": "turn.completed", "turn_id": turn["id"]})
         if turn.get("status") != "completed":
             raise NativeError(f"Native turn {turn.get('status')}: {json.dumps(turn.get('error'))[:2000]}")
+        approvals = getattr(self, "approvals", None)
+        if approvals is not None and approvals.review_turn_id == turn["id"]:
+            return approvals.review(self.plan_model)
         if self.planning and turn["id"] == self.planning_turn_id:
             plan = json.loads(self.last_message or "null")
             if (not isinstance(plan, dict) or set(plan) != {"status", "plan"}

@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from contracts import status as run_status
 from storage.errors import ContractError
 
 # What a decision asks about, why, what it affects and the options; each is null when unstated.
@@ -60,8 +61,8 @@ def accept(state, response, *, actor, reference, evidence):
         if decision["response"] != accepted:
             raise ContractError("decision_response_conflict", "This decision already has a different answer")
         return decision, False
-    if (state.get("pendingDecisionId") != decision["id"] or state.get("status") != "needs-human-decision"
-            or (state.get("currentChild") or {}).get("runId") != decision["runId"] or state.get("pendingDispatch")):
+    # The same judgement a screen shows as the decision's `canAnswer` (runs.actions, unit P9).
+    if state.get("pendingDecisionId") != decision["id"] or not run_status.loop_awaits(state, decision["runId"]):
         raise ContractError("decision_stale", "The Work run is no longer waiting for this decision")
     decision.update(response=accepted, status="answered")
     return decision, True

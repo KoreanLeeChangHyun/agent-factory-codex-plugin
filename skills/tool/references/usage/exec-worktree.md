@@ -4,7 +4,7 @@ Generated from argparse by `distribution/tool_usage.py`; do not edit by hand.
 Rules for when and why to run it stay in the owning Skill listed in [SKILL.md](../../SKILL.md).
 
 ## `worktree`: Manage a conversation's isolated Git worktree
-Required: `--agent AGENT`, `action {status,create,merge,repositories}`
+Required: `--agent AGENT`, `action {status,create,merge,repositories,branch,merge-preview}`
 - `--project-root PROJECT_ROOT`
 - `--runtime-home RUNTIME_HOME`
 - `--project-id PROJECT_ID`

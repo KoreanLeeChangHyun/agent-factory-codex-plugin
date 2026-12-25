@@ -10,6 +10,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
+from system import cache_bytecode
+cache_bytecode()
 from execution.cli import JsonArgumentParser  # noqa: E402
 
 
@@ -22,7 +24,7 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(sys.argv[1:] if argv is None else list(argv))
-    from execution.tool_server import Server
+    from execution.tools.server import Server
     Server(args.host).serve()
     return 0
 

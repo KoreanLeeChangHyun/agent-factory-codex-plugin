@@ -147,7 +147,7 @@ def preview(document: dict) -> dict:
     canvas_w = sum(widths) + gap_x * (columns - 1) + margin * 2
     canvas_h = sum(heights) + gap_y * (rows - 1) + margin * 2
     boxes, tables, edges = {}, [], []
-    for index, (entity, (width, height, name_width)) in enumerate(zip(entities, sizes)):
+    for index, (entity, (width, height, name_width)) in enumerate(zip(entities, sizes, strict=True)):
         x, y = xs[index % columns], ys[index // columns]
         boxes[entity["id"]] = (x, y, width, height, index // columns, index % columns)
         table = [f'<g data-entity-index="{index}"><title>{escape(entity.get("label", entity["id"]))}</title>',
@@ -168,7 +168,7 @@ def preview(document: dict) -> dict:
         ax, ay, aw, ah, ar, ac = boxes[relation["from"]]
         bx, by, bw, bh, br, bc = boxes[relation["to"]]
         lane = 32 + index * 26
-        def field_y(side, fallback):
+        def field_y(side, fallback, relation=relation):
             entity = next(e for e in entities if e["id"] == relation[side])
             if side + "_attribute" not in relation:
                 return fallback

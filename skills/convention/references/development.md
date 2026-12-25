@@ -98,7 +98,8 @@
   bound isolated directory. This exception grants no manual worktree or Git publication authority.
 - Before dispatch, Main explicitly assigns each Work bounded read and write scopes.
   Reads may overlap, but concurrent writes must be disjoint. Prefer directory or module
-  ownership, narrowed to exact files when necessary.
+  ownership, narrowed to exact files when necessary; [Structure](../../structure/SKILL.md)
+  shapes directories by domain so these scopes stay disjoint.
 - Parallelize only when write scopes and mutable shared resources are independent.
   Sequence overlapping paths, shared dependencies, configuration, generated files and
   cross-cutting integration work.

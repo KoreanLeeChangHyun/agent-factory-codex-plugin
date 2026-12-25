@@ -72,14 +72,38 @@ def repositories(root):
     return result
 
 
+def selected_repository(root, repository):
+    selected = Path(repository or root).resolve()
+    if str(selected) not in {r["path"] for r in repositories(root)}:
+        raise ContractError("work_unit_repository", "Select a repository in this project")
+    return selected
+
+
 def repository_root(session):
     return Path((session.get("worktree") or {}).get("repositoryRoot", session["projectRoot"]))
 
 
+def validate_task_unit(unit):
+    """One repository of a task-owned workspace is still the managed worktree on its branch."""
+    path = Path(unit["path"])
+    if not path.is_dir() or path.is_symlink() or Path(git(path, "rev-parse", "--show-toplevel").stdout.decode().strip()) != path:
+        raise ContractError("task_workspace_missing", "Restore the exact managed Work Unit before continuing")
+    if branch(path) != unit["branch"] or git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout != git(unit["repositoryRoot"], "rev-parse", "--path-format=absolute", "--git-common-dir").stdout:
+        raise ContractError("task_workspace_binding", "Work Unit repository or branch binding changed")
+
+
+def task_checked_path(value):
+    for unit in value["repositories"]:
+        validate_task_unit(unit)
+    path = Path(value["path"])
+    if not path.is_dir() or path.is_symlink():
+        raise ContractError("task_workspace_missing", "Managed task working directory is missing")
+    return path
+
+
 def checked_path(session):
     if session.get("taskWorkspace"):
-        from tasks import workspaces
-        return workspaces.checked_path(session["taskWorkspace"])
+        return task_checked_path(session["taskWorkspace"])
     root = repository_root(session)
     value = session.get("worktree")
     if value and value.get("workUnit") and value.get("phase") == "merged":
@@ -175,10 +199,7 @@ def create(runtime, root, session, args):
     if value:
         root = Path(value.get("repositoryRoot", root))
     elif getattr(args, "name", None):
-        selected = Path(args.repository or root).resolve()
-        if str(selected) not in {r["path"] for r in repositories(root)}:
-            raise ContractError("work_unit_repository", "Select a repository in this project")
-        root = selected
+        root = selected_repository(root, args.repository)
         if args.changes == "copy" or args.path:
             raise ContractError("work_unit_options", "Work Units preserve source changes and use the managed project directory")
     if value and value["phase"] != "merged":
@@ -201,12 +222,11 @@ def create(runtime, root, session, args):
             raise ContractError("worktree_merge_pending", "Finish the workspace merge before creating a worktree")
         if dirty(root) and args.changes == "reject":
             raise ContractError("worktree_dirty", "Choose whether to keep changes in the workspace or copy them into the worktree")
-        unit_branch = args.branch if getattr(args, "name", None) else None
+        unit_branch = None
         if getattr(args, "name", None):
-            if not args.name.strip() or not unit_branch or git(root, "check-ref-format", "refs/heads/" + unit_branch, check=False).returncode:
-                raise ContractError("work_unit_branch", "Enter a valid Work Unit name and Git branch name")
-            if git(root, "show-ref", "--verify", "--quiet", "refs/heads/" + unit_branch, check=False).returncode == 0:
-                raise ContractError("work_unit_branch_exists", "That branch already exists in this repository; enter a different name")
+            # The branch rule lives in owners/work_units.py (P15); without --branch the plugin names it.
+            unit_branch = args.branch or (runtime.work_units.unit_branch(args.name) if args.name.strip() else None)
+            runtime.work_units.check_branch(root, args.name, unit_branch)
             git(root, "rev-parse", "--verify", "refs/heads/" + target)
         identity = "worktree-" + uuid.uuid4().hex
         location = runtime.runtime_paths.resolve(project_root)
@@ -240,8 +260,7 @@ def merge_unit(runtime, project_root, session, target=None):
     if value["phase"] == "merged" and target and target != value["targetBranch"]:
         raise ContractError("work_unit_target", "Cleanup must use the completed merge target")
     target = target or value["targetBranch"]
-    if target == value["branch"] or git(root, "show-ref", "--verify", "--quiet", "refs/heads/" + target, check=False).returncode:
-        raise ContractError("work_unit_target", "Select an existing target branch other than the Work Unit branch")
+    runtime.work_units.check_target(root, value["branch"], target)
     # Use the target's existing checkout when present. Never switch a dirty checkout.
     records = git(root, "worktree", "list", "--porcelain").stdout.decode().split("\n\n")
     destination = None
@@ -321,8 +340,21 @@ def command(runtime, args):
     runtime.validate_id(args.agent, runtime.AGENT_ID, "agent_id")
     location = runtime.runtime_paths.resolve(root, create=True)
     if args.action == "repositories":
-        runtime.emit({"schemaVersion": 1, "kind": "worktree-repositories", "repositories": repositories(root)})
+        # Each repository carries the default-branch notice's evidence (K33); the extension only shows the notice.
+        runtime.emit({"schemaVersion": 1, "kind": "worktree-repositories", "repositories": [
+            {**item, "defaultBranchEvidence": runtime.work_units.default_branch_evidence(item["path"])} for item in repositories(root)]})
         return 0
+    if args.action == "branch":
+        runtime.emit(runtime.work_units.branch_choice(selected_repository(root, args.repository), args.name, args.branch))
+        return 0
+    if args.action == "merge-preview":
+        if not runtime.session_file(root, args.agent).exists():
+            raise ContractError("session_missing", "Create a conversation first")
+        runtime.emit(runtime.work_units.merge_preview(runtime.load_session(root, args.agent), args.target))
+        return 0
+    # Only Create may start a session; any other action on a deleted session must not recreate its directory.
+    if args.action != "create":
+        runtime.require_agent(root, args.agent)
     directory = runtime.agent_directory(root, args.agent, create=True)
     with runtime.file_lock(Path(location["runtimeRoot"]) / ".worktree.lock"), runtime.file_lock(directory / ".dispatch.lock"):
         if not (directory / "session.json").exists():

@@ -13,6 +13,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from contracts import status as run_status
+
 
 def emit_read_page(runtime, args, document, *, force=False):
     """Page the selected value, including a single huge string, without dropping data.
@@ -61,6 +63,8 @@ def emit_read_page(runtime, args, document, *, force=False):
 def command_status(runtime, args: argparse.Namespace) -> int:
     root = runtime.resolve_project_root(args.project_root)
     dispatch_id = getattr(args, "dispatch_id", None)
+    if dispatch_id is None and getattr(args, "run_id", None) is None:
+        return agent_status(runtime, root, args)
     if dispatch_id is not None:
         runtime.validate_id(dispatch_id, runtime.DISPATCH_ID, "dispatch_id")
         matches = [state for state in runtime.iter_run_states(root, args.agent) if state.get("dispatchId") == dispatch_id]
@@ -107,6 +111,24 @@ def command_status(runtime, args: argparse.Namespace) -> int:
     return 0
 
 
+def agent_status(runtime, root: Path, args: argparse.Namespace) -> int:
+    """`status --agent` without a run: the agent's run lifecycle and allowed actions (unit P9, K14).
+
+    The values a screen kept in host memory: the active run, the open decision, a pending Goal control, open intent
+    questions, and `actions`, computed by the functions the commands check (runs.actions).
+    """
+    from runs import actions
+    if getattr(args, "document", None):
+        raise runtime.ContractError("invalid_arguments", "--document requires --run-id or --dispatch-id")
+    runtime.validate_id(args.agent, runtime.AGENT_ID, "agent_id")
+    runtime.load_session(root, args.agent)
+    agents = runtime.agent_root(root, create=False)
+    agent = actions.load(agents, args.agent, runtime.iter_run_states(root, args.agent))
+    emit_read_page(runtime, args, {"schemaVersion": runtime.SCHEMA_VERSION, "kind": "agent-status",
+                                   "agentId": args.agent, **actions.lifecycle(agent)})
+    return 0
+
+
 def command_result(runtime, args: argparse.Namespace) -> int:
     root = runtime.resolve_project_root(args.project_root)
     state = runtime.find_run(root, args.agent, args.run_id)
@@ -129,17 +151,79 @@ def command_result(runtime, args: argparse.Namespace) -> int:
     return 0
 
 
+LIST_REVISION_FORMAT = "agent-list-revision-1"
+
+
+def agent_list_revision(runtime, root: Path, directories: list[Path]) -> str:
+    """The identity of what `list` prints: every listed agent and its session record's file identity.
+
+    Session records are replaced by an atomic rename, so any write gives a new inode or times; an agent added or
+    removed changes the listed names. Taken before the records are read, so a write during the read only makes the
+    next comparison differ, never hides a change.
+    """
+    digest = hashlib.sha256(f"{LIST_REVISION_FORMAT}\0{runtime.SCHEMA_VERSION}\0{root}".encode())
+    for directory in directories:
+        try:
+            info = (directory / "session.json").lstat()
+            identity = f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+        except FileNotFoundError:
+            identity = "-"
+        digest.update(f"\0{directory.name}\0{identity}".encode())
+    return digest.hexdigest()
+
+
+def agent_list_watch(runtime, root: Path, directories: list[Path]) -> dict[str, Any] | None:
+    """The files whose unchanged identity (lstat) means the list is unchanged; None before the runtime is registered.
+
+    A reader may compare them instead of asking, and asks with --known-revision once any differs: the agents folder
+    (an agent added or removed) and each listed agent's session record. Paths are relative to `root`.
+    """
+    binding = runtime.runtime_paths.resolve(root)
+    if not binding["registered"] or not binding.get("agentsRoot"):
+        return None
+    return {"root": str(binding["agentsRoot"]), "paths": [".", *(f"{item.name}/session.json" for item in directories)]}
+
+
 def command_list(runtime, args: argparse.Namespace) -> int:
+    """Every agent's session record (`agent-list`), or with --part only the named agents' (`agent-list-part`).
+
+    A part carries the whole list's revision and watch: a reader holding the other records, whose watched files it saw
+    unchanged, replaces the named ones and has the list a full read would print. `agentNames[i]` is the folder
+    `agents[i]` was read from; an unreadable record is left out of both, as from the full list.
+    """
     root = runtime.resolve_project_root(args.project_root)
-    agents = []
-    for directory in runtime.iter_agent_directories(root):
+    part = bool(getattr(args, "part", False))
+    requested = getattr(args, "part_agents", None) or []
+    if requested and not part:
+        raise runtime.ContractError("invalid_arguments", "--agent requires --part")
+    for agent in requested:
+        runtime.validate_id(agent, runtime.AGENT_ID, "agent_id")
+    directories = list(runtime.iter_agent_directories(root))
+    revision = agent_list_revision(runtime, root, directories)
+    known = getattr(args, "known_revision", None)
+    if known is not None and known == revision and not requested:
+        # The caller already holds this list: only say so, without reading or printing every session record.
+        runtime.emit({"schemaVersion": runtime.SCHEMA_VERSION, "kind": "agent-list-unchanged", "revision": revision})
+        return 0
+    # A named agent is always read: the caller saw its record change, whatever revision it holds.
+    selected = set(requested)
+    agents, names = [], []
+    for directory in directories:
+        if part and directory.name not in selected:
+            continue
         with contextlib.suppress(runtime.ContractError):
             agents.append(runtime.safe_read_json(directory / "session.json"))
+            names.append(directory.name)
     emit_read_page(runtime, args,
         {
             "schemaVersion": runtime.SCHEMA_VERSION,
-            "kind": "agent-list",
+            "kind": "agent-list-part" if part else "agent-list",
             "agents": agents,
+            "agentNames": names,
+            "revision": revision,
+            # While none of these files' identity (lstat) changes the list cannot change; a reader may watch them
+            # instead of asking, and asks with --known-revision once any differs. Paths are relative to `root`.
+            "watch": agent_list_watch(runtime, root, directories),
         }
     )
     return 0
@@ -148,30 +232,10 @@ def command_list(runtime, args: argparse.Namespace) -> int:
 def command_reset_conversation(runtime, args: argparse.Namespace) -> int:
     root = runtime.resolve_project_root(args.project_root)
     runtime.validate_id(args.agent, runtime.AGENT_ID, "agent_id")
-    directory = runtime.agent_directory(root, args.agent)
+    # A deleted session has no directory to lock: report it as missing instead of creating a lock file.
+    directory = runtime.require_agent(root, args.agent)
     with runtime.file_lock(directory / ".dispatch.lock"):
-        session = runtime.load_session(root, args.agent)
-        if session.get("role") != "main":
-            from conductor import team
-            held = team.holds(team.observe(runtime, root)).get(args.agent, [])
-            if any(item["kind"] in team.BLOCKING for item in held):
-                raise runtime.ContractError("session_busy", "Finish or close this performer's assigned tasks before resetting its context")
-        if any(state.get("status") in runtime.ACTIVE_STATES for state in runtime.iter_run_states(root, args.agent)):
-            raise runtime.ContractError("session_busy", "Finish or cancel the active run before clearing the conversation")
-        own_runs = list(runtime.iter_run_states(root, args.agent))
-        if own_runs and max(own_runs, key=lambda state: str(state.get("acceptedAt", state.get("runId", "")))).get("status") == "needs-human-decision":
-            raise runtime.ContractError("decision_pending", "Resolve the pending Human decision before clearing the conversation")
-        active_children = [
-            state for state in runtime.iter_run_states(root)
-            if state.get("parentAgentId") == args.agent and state.get("status") in runtime.ACTIVE_STATES
-        ]
-        if active_children:
-            raise runtime.ContractError("child_agent_active", "Wait for active child Agents to finish before clearing the conversation")
-        if session.get("goalError"):
-            raise runtime.ContractError("goal_state_uncertain", "Refresh or resolve the uncertain Goal state before clearing the conversation")
-        goal = session.get("goal")
-        if isinstance(goal, dict) and goal.get("status") == "active":
-            raise runtime.ContractError("goal_active", "Pause or cancel the active Goal before clearing the conversation")
+        runtime.load_session(root, args.agent)
         boundary = f"conversation-{uuid.uuid4().hex}"
         started_at = runtime.now()
 
@@ -223,12 +287,12 @@ def command_inbox(runtime, args: argparse.Namespace) -> int:
 
 
 def command_cancel(runtime, args: argparse.Namespace) -> int:
-    stop_run(runtime, runtime.resolve_project_root(args.project_root), args.agent, args.run_id)
+    ended = stop_run(runtime, runtime.resolve_project_root(args.project_root), args.agent, args.run_id)
     runtime.emit(
         {
             "schemaVersion": runtime.SCHEMA_VERSION,
             "kind": "ack",
-            "status": "cancelling",
+            "status": run_status.CANCELLED if ended else "cancelling",
             "agentId": args.agent,
             "runId": args.run_id,
         }
@@ -236,19 +300,67 @@ def command_cancel(runtime, args: argparse.Namespace) -> int:
     return 0
 
 
-def stop_run(runtime, root: Path, agent: str, run_id: str) -> None:
-    """Request cancellation and empty the run's containment without emitting a response."""
+def loop_states(runtime, root: Path) -> list[dict[str, Any]]:
+    """Every loop state of the project, for judging which runs a live loop still holds."""
+    agents = runtime.agent_root(root, create=False)
+    loops = []
+    for path in sorted(agents.glob("*/loops/*/state.json")) if agents.is_dir() else []:
+        runtime.runtime_paths.inspect(path)
+        loops.append(runtime.safe_read_json(path))
+    return loops
+
+
+def cancel_context(runtime, root: Path, agent: str, state: dict[str, Any]):
+    """The records `runs.actions.cancel_verdict` judges a cancel by.
+
+    Only a run seen waiting for a decision needs the agent's other runs (a later one answered it) and the loops (one may
+    hold it); the verdict itself is repeated under the state lock.
+    """
+    from runs import actions
+    if state.get("status") != run_status.DECISION:
+        return None
+    session = None
+    with contextlib.suppress(runtime.ContractError, OSError, ValueError):
+        session = runtime.safe_read_json(runtime.session_file(root, agent))
+    states = actions.ordered(runtime.iter_run_states(root, agent))
+    return actions.Agent(session, states, loop_states(runtime, root) if actions.needs_loops([state]) else [])
+
+
+def stop_run(runtime, root: Path, agent: str, run_id: str) -> bool:
+    """Request cancellation and empty the run's containment without emitting a response.
+
+    Returns True when the run ended at once: a decision run that nothing else will answer (an open conversation
+    decision, or a dispatched one that no live loop holds) is ended as cancelled. Whether the cancel is allowed is the
+    run's `canCancel` (`runs.actions.cancel_verdict`), the verdict its screen shows.
+    """
+    from contracts import actions as allowed_actions
+    from runs import actions
     path = runtime.state_file(root, agent, run_id)
+    context = cancel_context(runtime, root, agent, runtime.safe_read_json(path))
+    released = False
 
     def request(value: dict[str, Any]) -> None:
+        nonlocal released
         # Checked under the state lock: a run that just finished must keep its terminal status.
-        if value.get("status") in runtime.TERMINAL_STATES:
-            raise runtime.ContractError("run_terminal", "run is already terminal")
+        if context is None and value.get("status") == run_status.DECISION:
+            # It became a decision after the first read: judged without its loops, it stays protected as before.
+            verdict = allowed_actions.block("run_terminal")
+        else:
+            verdict = actions.cancel_verdict(value, context or actions.Agent(None, []))
+        if not verdict["allowed"]:
+            allowed_actions.require(verdict, "run is already terminal")
+        if actions.ends_at_once(value):
+            # Nothing runs and nothing else will answer it; the Human ends it.
+            released = True
+            value.update({"cancelRequested": True, "status": run_status.CANCELLED})
+            return
         value.update({"cancelRequested": True, "status": "cancelling"})
 
     state = runtime.update_json(path, path.parent / ".state.lock", request)
-    from runs import trace
+    from storage import trace
     trace.record(state, "run.cancel_requested")
+    if released:
+        return True
     runtime.adapters.for_session(state).before_stop(path, state, cancel=True)
     containment_value = state.get("containment")
     if containment_value is None:
@@ -271,7 +383,7 @@ def stop_run(runtime, root: Path, agent: str, run_id: str) -> None:
         if "containmentAttempt" in state and not statuses:
             # No worker was ever launched, so nothing can finish the cancellation later.
             runtime.mark_terminal(path, "cancelled", active_only=True)
-            return
+            return False
         # Migration compatibility for runs accepted before containment binding existed.
         codex_identity = state.get("codexIdentity")
         if isinstance(codex_identity, dict) and runtime.process_identity_status(codex_identity) in {"match", "dead"}:
@@ -296,6 +408,7 @@ def stop_run(runtime, root: Path, agent: str, run_id: str) -> None:
             runtime.force_containment_stop(containment)
         if not runtime.wait_containment_empty(containment, runtime.PROCESS_KILL_TIMEOUT):
             raise runtime.ContractError("containment_not_empty", "managed containment did not become empty")
+    return False
 
 
 def heartbeat_stale(runtime, state: dict[str, Any], session: dict[str, Any]) -> bool:
@@ -486,9 +599,40 @@ def wait_native_pause(runtime, path: Path) -> None:
 
 def command_goal(runtime, args: argparse.Namespace) -> int:
     from adapters.contracts import GoalServices
+    from contracts import actions as allowed_actions
+    from runs import actions
     root = runtime.resolve_project_root(args.project_root)
     session = runtime.load_session(root, args.agent)
+    if args.action not in actions.GOAL_READS:
+        # The agent's `canGoal`; the provider adapter repeats its own checks under the dispatch lock.
+        allowed_actions.require(actions.goal_verdict(actions.Agent(session, actions.ordered(
+            runtime.iter_run_states(root, args.agent)))))
     services = GoalServices(runtime.emit, runtime.agent_directory, runtime.file_lock, runtime.iter_run_states, runtime.update_json,
                             runtime.parse_args, runtime.submit, frozenset(runtime.ACTIVE_STATES), runtime.SCHEMA_VERSION,
                             lambda agent, run_id: stop_run(runtime, root, agent, run_id))
     return runtime.adapters.for_session(session).goal_command(services, args, root, session)
+
+
+def command_permission(runtime, args: argparse.Namespace) -> int:
+    """Record the Human's answer to one open permission request of an active run (design-main-chat 26.4).
+
+    Only the Human-facing host answers: a managed run's own processes carry the parent locator and are refused, and
+    the agent tool server does not offer this command."""
+    import os
+    from execution.providers import permissions
+    if os.environ.get(runtime.execution_policy.PARENT_STATE_ENV):
+        raise runtime.ContractError("permission_authority_invalid", "Permission decisions must originate at the Human-facing host")
+    root = runtime.resolve_project_root(args.project_root)
+    runtime.validate_id(args.agent, runtime.AGENT_ID, "agent_id")
+    runtime.validate_id(args.run_id, runtime.AGENT_ID, "run_id")
+    state = runtime.safe_read_json(runtime.state_file(root, args.agent, args.run_id))
+    directory = runtime.run_directory(root, args.agent, args.run_id)
+    answers = None
+    if getattr(args, "answers", None):
+        try:
+            answers = json.loads(args.answers)
+        except ValueError as error:
+            raise runtime.ContractError("permission_answers_invalid", "--answers must be a JSON object") from error
+    runtime.emit(permissions.respond(root, args.agent, args.run_id, args.request_id, args.decision, args.message,
+                                     directory, state.get("status") in runtime.ACTIVE_STATES, answers))
+    return 0

@@ -240,10 +240,19 @@ def guard_environment(state, session=None):
     return {}
 
 
+# Codex 0.152+ leaves its `update_plan` to-do tool off by default; step progress (`turn/plan/updated`) wraps that tool
+# (contract WC-cli-feature-parity F18), so every Codex launch turns it on (verified with `codex debug prompt-input`, 0.165.0).
+PLAN_TOOL_CONFIG = ("-c", "tools.update_plan.enabled=true")
+# With the tool on, GPT-6.1 Sol still kept no plan for a five-step request (observed 2026-11-11), so ask for it.
+PLAN_TOOL_INSTRUCTION = ("\n\nFor a request with three or more distinct steps, keep a plan with update_plan: list the "
+                         "steps first, then mark each in_progress and completed as you go. Agent Factory shows it as the "
+                         "run's step progress.")
+
+
 def tool_server_config():
     """The local tool server as a Codex MCP server. Its calls are approved here because the server itself
     checks each call against the calling run's role and policy."""
-    from execution import tool_server_launch as launch
+    from execution.tools import launch
     command = launch.command("codex")
     prefix = "mcp_servers." + launch.CODEX_NAME + "."
     # Codex gives MCP servers only the variables named here (see FORWARDED_ENVIRONMENT).
@@ -255,7 +264,7 @@ def tool_server_config():
 
 def app_server(session, state):
     """App-server argv/environment with the exact role or standby preparation guard."""
-    command = [session["codex"], "app-server", "--listen", "stdio://", *tool_server_config()]
+    command = [session["codex"], "app-server", "--listen", "stdio://", *tool_server_config(), *PLAN_TOOL_CONFIG]
     environment = dict(os.environ)
     environment.pop(orchestrator_guard.ENV, None)
     arming = guard_environment(state, session)

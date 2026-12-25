@@ -24,6 +24,10 @@ class RpcError(NativeError):
         super().__init__(f"{method}: {json.dumps(error)[:2000]}")
 
 
+# Seconds one schema generation may take; it normally finishes within about a second.
+PROBE_TIMEOUT = 10
+
+
 def _probe_capabilities(codex: str) -> dict:
     """Inspect this executable's protocol, never infer support from wrapper flags."""
     supported = {"model": True, "reasoning": True, "fast": False, "goal": False, "plan": False,
@@ -32,8 +36,9 @@ def _probe_capabilities(codex: str) -> dict:
     try:
         with tempfile.TemporaryDirectory(prefix="agent-factory-codex-schema-") as directory:
             with tempfile.TemporaryFile() as output:
+                # Bounded like the other providers' probes: a Codex binary that hangs must not freeze submit.
                 result = subprocess.run([codex, "app-server", "generate-json-schema", "--experimental", "--out", directory],
-                                        stdout=output, stderr=output, check=False)
+                                        stdout=output, stderr=output, check=False, timeout=PROBE_TIMEOUT)
                 if result.returncode:
                     raise NativeError("installed Codex cannot generate the experimental app-server schema")
             def schema(name):

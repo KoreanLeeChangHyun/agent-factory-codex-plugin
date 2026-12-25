@@ -5,6 +5,7 @@ import json
 import re
 import uuid
 
+from adapters import hook_runs
 from adapters.plan_progress import plan_progress
 from adapters.tool_arguments import tool_item
 from execution.streaming import DeltaBuffer, JsonStringField
@@ -54,6 +55,7 @@ class Events:
         self.thinking = {}
         self.streamed_messages = set()
         self.last_text = ""
+        self.compacting = None
 
     def translate(self, event):
         if not isinstance(event, dict):
@@ -91,6 +93,12 @@ class Events:
             self.session, self.started = observed, True
             return [{"type": "thread.started", "thread_id": observed},
                     {"type": "provider.model", "provider": "claude", "model": event.get("model")}]
+        if kind == "system" and event.get("subtype") == "hook_response":
+            # A hook that blocked, failed or printed something (design-main-chat 30.1); quiet and internal runs stay out.
+            run = hook_runs.claude(event)
+            return [run] if run else []
+        if kind == "system" and event.get("subtype") in ("status", "compact_boundary") and self.visible:
+            return self.compaction(event)
         if kind == "stream_event":
             return self.stream(event) if self.visible and not event.get("parent_tool_use_id") else []
         if not self.acknowledged and kind in ("assistant", "user", "result"):
@@ -204,15 +212,46 @@ class Events:
             # cached_input_tokens is a subset of total input for UsageAccumulator.
             completed = {"type": "turn.completed", "turn_id": event.get("uuid", self.session),
                          "usage": {"input_tokens": total_input, "cached_input_tokens": count("cache_read_input_tokens"),
-                                   "output_tokens": count("output_tokens"), "reasoning_output_tokens": None}}
+                                   "output_tokens": count("output_tokens"), "reasoning_output_tokens": None,
+                                   "cache_write_input_tokens": count("cache_creation_input_tokens")}}
+            # `total_cost_usd` is the whole session's list-price cost, a resumed session's earlier turns included
+            # (observed 2026-12-21); `SessionCost` takes the run's share (design-main-chat 32.3).
+            spent = event.get("total_cost_usd")
+            bases = {value.get("costBasis") for value in (event.get("modelUsage") or {}).values()
+                     if isinstance(value, dict) and isinstance(value.get("costBasis"), str)}
+            cost = ([{"type": "provider.cost", "session_id": self.session, "sessionCostUsd": spent,
+                      **({"costBasis": bases.pop()} if len(bases) == 1 else {})}]
+                    if type(spent) in (int, float) and spent >= 0 else [])
             windows = [value.get("contextWindow") for value in (event.get("modelUsage") or {}).values() if isinstance(value, dict)]
             windows = [value for value in windows if type(value) is int and value > 0]
             context = ([{"type": "provider.context", "usedTokens": self.context_tokens, "contextWindowTokens": max(windows)}]
                        if windows and self.context_tokens is not None else [])
+            # Whether the turn actually ran in fast mode, and why not: a run that asked for Fast can still run at
+            # standard speed, for example without usage credits (observed 2026-11-10: `extra_usage_disabled`).
+            fast = ([{"type": "provider.fast", "state": event["fast_mode_state"],
+                      **({"reason": event["fast_mode_disabled_reason"]} if event.get("fast_mode_disabled_reason") else {})}]
+                    if isinstance(event.get("fast_mode_state"), str) else [])
             if not self.terminal:
-                return [*pending, completed, *context]
-            return [*pending, completed, *context, *questions, {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(terminal, ensure_ascii=False)}}]
+                return [*pending, completed, *cost, *context, *fast]
+            return [*pending, completed, *cost, *context, *fast, *questions, {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(terminal, ensure_ascii=False)}}]
         return []
+
+    def compaction(self, event):
+        """Claude Code's own compaction during the turn (auto near the window, design-main-chat 28.3) as the same
+        `contextCompaction` row Codex reports: `status: compacting` starts it, `compact_boundary` ends it."""
+        if event.get("subtype") == "status":
+            if event.get("status") != "compacting":
+                return []
+            self.compacting = f"claude-compaction-{event.get('uuid') or len(self.tools)}"
+            return [{"type": "item.started", "item": {"id": self.compacting, "type": "contextCompaction"}}]
+        metadata = event.get("compact_metadata") if isinstance(event.get("compact_metadata"), dict) else {}
+        identity = self.compacting or f"claude-compaction-{event.get('uuid')}"
+        self.compacting = None
+        after = metadata.get("post_tokens")
+        if type(after) is int and after >= 0:
+            self.context_tokens = after
+        return [{"type": "item.completed", "item": {"id": identity, "type": "contextCompaction",
+                                                    **({"trigger": metadata["trigger"]} if isinstance(metadata.get("trigger"), str) else {})}}]
 
     def stream(self, event):
         """Preview main-thread text blocks and the terminal resultText while Claude generates them."""

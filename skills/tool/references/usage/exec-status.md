@@ -9,7 +9,7 @@ One of: `--run-id` | `--dispatch-id`
 - `--project-root PROJECT_ROOT`
 - `--runtime-home RUNTIME_HOME`
 - `--project-id PROJECT_ID`
-- `--run-id RUN_ID`
+- `--run-id RUN_ID`: Omit it and --dispatch-id to report the agent's active run, open decision, Goal wait and allowed actions (kind agent-status)
 - `--dispatch-id DISPATCH_ID`
 - `--document {state,request,result,receipt,capability,loop,trace,trace-error,events,provider-events}`: Read a document as lossless Unicode text pages (default page: 4000 characters)
 - `--field FIELD`: Select a JSON Pointer before paging; strings are returned verbatim

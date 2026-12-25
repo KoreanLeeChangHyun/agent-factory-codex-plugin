@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import shlex
-from pathlib import Path
 
 from execution.interview import normalize_question
 from storage.errors import ContractError
@@ -151,21 +150,40 @@ def ask(runtime, root, agent, record, data, run_id):
     return {"type": "interview.question", "question": question}
 
 
+def question_reason(record, question, conversation, link=None):
+    """Why a question cannot be answered now, as `(code, message)`, or None when it can.
+
+    The one judgement behind an intent answer (`validate_answer`) and the question's `canAnswer` on the agent screen
+    (runs.actions, unit P9). Messages waiting in a queue are not an input: they never block the answer (K1).
+    With `link`, the answer's binding must name exactly this question.
+    """
+    if record.get("conversationId") != conversation:
+        return "intent_stale", "Intent answer belongs to a previous conversation"
+    if link is not None and not (question and question["question"]["intent"] == link):
+        return "intent_invalid", "Answer binding does not match the question"
+    if question["answer"]:
+        return "intent_answer_conflict", "A different answer is already recorded"
+    if question["question"]["intent"].get("revision") != record["revision"]:
+        return "intent_stale", "Request understanding changed; reload intent show before applying this operation"
+    if record["closed"]:
+        return "intent_invalid", "Cannot answer a closed request"
+    return None
+
+
 def validate_answer(runtime, root, agent, link, text):
     binding(link)
     require(link["agentId"] == agent, "Intent answer belongs to another Agent")
     require(isinstance(text, str) and text.strip(), "Answer must be nonempty")
     store = read(runtime, root, agent)
     record = request_record(store, link["requestId"])
-    require(record.get("conversationId") == runtime.load_session(root, agent).get("conversationId"),
-            "Intent answer belongs to a previous conversation", "intent_stale")
     question = record["questions"].get(link["questionId"])
-    require(question and question["question"]["intent"] == link, "Answer binding does not match the question")
-    if question["answer"]:
-        require(question["answer"]["text"] == text, "A different answer is already recorded", "intent_answer_conflict")
+    reason = question_reason(record, question, runtime.load_session(root, agent).get("conversationId"), link)
+    if reason and reason[0] == "intent_answer_conflict":
+        # Exact duplicate delivery of the recorded answer is idempotent.
+        require(question["answer"]["text"] == text, reason[1], reason[0])
         return store, record, question, True
-    revision(record, link["revision"])
-    require(not record["closed"], "Cannot answer a closed request")
+    if reason:
+        raise ContractError(reason[0], reason[1])
     return store, record, question, False
 
 

@@ -58,11 +58,8 @@ def read_all(runtime_root: Path) -> list[dict[str, Any]]:
     if not root.is_dir():
         return []
     reject_symlink(root)
-    values = []
-    for path in sorted(root.glob("mem-*.json")):
-        if MEMORY_ID.fullmatch(path.stem) and not path.is_symlink():
-            values.append(safe_read_json(path))
-    return values
+    return [safe_read_json(path) for path in sorted(root.glob("mem-*.json"))
+            if MEMORY_ID.fullmatch(path.stem) and not path.is_symlink()]
 
 
 def find(runtime_root: Path, memory_id: str) -> dict[str, Any]:

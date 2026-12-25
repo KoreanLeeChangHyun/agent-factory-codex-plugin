@@ -7,6 +7,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
+from system import cache_bytecode
+cache_bytecode()
 from execution.cli import JsonArgumentParser, add_project_argument  # noqa: E402
 from storage import paths as runtime_paths  # noqa: E402
 from storage.errors import ContractError  # noqa: E402
@@ -20,7 +22,7 @@ def build_parser():
     query = commands.add_parser("query", help="Structural lookup by task, session, loop, state and update time")
     add_project_argument(query)
     query.add_argument("--task-id")
-    query.add_argument("--session-id", help="Agent ID of a conductor, Work or Verification session")
+    query.add_argument("--session-id", help="Agent ID of an owner (Main), Work or Verification session")
     query.add_argument("--loop-id")
     query.add_argument("--state", choices=operation_records.STATES)
     query.add_argument("--updated-since", help="ISO-8601 UTC lower bound for a task's latest recorded update")
@@ -32,10 +34,10 @@ def build_parser():
     search.add_argument("--kind", action="append", choices=operation_records.SEARCH_KINDS,
                         help="Record kind to search; repeat to combine (default: all kinds)")
     search.add_argument("--task-id")
-    search.add_argument("--session-id", help="Agent ID of a conductor, Work or Verification session")
+    search.add_argument("--session-id", help="Agent ID of an owner (Main), Work or Verification session")
     search.add_argument("--loop-id")
     search.add_argument("--state", choices=operation_records.STATES)
-    search.add_argument("--role", help="Session role (conductor, work, verification) or Work profile")
+    search.add_argument("--role", help="Session role (owner, work, verification) or Work profile")
     search.add_argument("--model", help="Exact model ID recorded on the run")
     search.add_argument("--since", help="ISO-8601 date or time lower bound (UTC when no zone)")
     search.add_argument("--until", help="ISO-8601 date or time upper bound (UTC when no zone)")
@@ -57,13 +59,13 @@ def build_parser():
 
 
 def failure_class(error):
-    import loop  # Loaded only for its failure taxonomy, the single owner of those classes.
-    return loop.failure_class(error)
+    from tasks.loop import failures  # The loop engine's failure taxonomy, the single owner of those classes.
+    return failures.failure_class(error)
 
 
 def lesson_records(project_root):
     """Lessons through the lesson CLI's own reader, each with its Markdown body path."""
-    import lessons
+    from documents import lessons
     from storage import lessons as body_store
     found = []
     for record in lessons.records(project_root):

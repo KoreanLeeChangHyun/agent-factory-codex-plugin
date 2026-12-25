@@ -30,7 +30,7 @@ One of: `--input` | `--input-json`
 - `--input INPUT`
 - `--input-json INPUT_JSON`
 
-## `start`: test.start: launch a dedicated environment with a frozen manifest
+## `start`: test.start: launch a dedicated environment with a frozen manifest; a browser environment first installs missing test tools, as setup does
 One of: `--file` | `--profile`
 - `--project-root PROJECT_ROOT`
 - `--runtime-home RUNTIME_HOME`
